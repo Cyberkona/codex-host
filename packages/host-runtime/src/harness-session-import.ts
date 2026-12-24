@@ -19,6 +19,7 @@ import {
 import {
   HARNESS_SESSION_IMPORT_DEFAULT_PAGE_SIZE,
   harnessSessionImportCandidateSchema,
+  harnessSessionImportIdSchema,
   nativeSessionRefSchema,
   type HarnessId,
   type HarnessSessionImportCandidate,
@@ -242,9 +243,17 @@ export class HarnessSessionImporter {
       return { ok: false, error: fixedError(-32076, "Harness Session import identity is invalid") };
     }
     const candidate = metadata.data;
+    // A malformed optional sidebar hint must not block an otherwise resumable import.
+    const parent = harnessSessionImportIdSchema.safeParse(source.value.parentNativeSessionId);
+    const parentNativeSessionId =
+      parent.success && parent.data !== nativeSessionId ? parent.data : undefined;
     if (capability.prepareImport) {
       return this.#prepareImport(
-        { candidate, nativeRef: ref.data },
+        {
+          candidate,
+          nativeRef: ref.data,
+          ...(parentNativeSessionId ? { parentNativeSessionId } : {}),
+        },
         capability.prepareImport.bind(capability),
       );
     }
@@ -253,16 +262,16 @@ export class HarnessSessionImporter {
 
     let provisional: StoredThreadRecordV1;
     try {
-      provisional = await this.#repository.createProvisional(
-        createExternalThreadRecordInput({
-          harnessId: this.#harnessId,
-          cwd: candidate.cwd,
-          ...(candidate.title ? { title: candidate.title } : {}),
-          transportModelId: transportModelIdForHarness(this.#harnessId),
-          ephemeral: false,
-          historyMode: "paginated",
-        }),
-      );
+      const input = createExternalThreadRecordInput({
+        harnessId: this.#harnessId,
+        cwd: candidate.cwd,
+        ...(candidate.title ? { title: candidate.title } : {}),
+        transportModelId: transportModelIdForHarness(this.#harnessId),
+        ephemeral: false,
+        historyMode: "paginated",
+      });
+      if (parentNativeSessionId) input.importedParentNativeSessionId = parentNativeSessionId;
+      provisional = await this.#repository.createProvisional(input);
     } catch {
       return { ok: false, error: fixedError(-32081, "Session import could not be persisted") };
     }
@@ -302,6 +311,8 @@ export class HarnessSessionImporter {
       importSourceRef: source.nativeRef,
       createRequestId: `session-import:${this.#harnessId}:${createHash("sha256").update(source.nativeRef.nativeSessionId).digest("hex")}`,
     });
+    if (source.parentNativeSessionId)
+      input.importedParentNativeSessionId = source.parentNativeSessionId;
     let provisional: StoredThreadRecordV1;
     try {
       provisional = await this.#repository.createProvisional(input);

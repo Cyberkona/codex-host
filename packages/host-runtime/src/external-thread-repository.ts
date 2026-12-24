@@ -98,6 +98,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1>;
   detachDelegation(delegationId: HostThreadId): Promise<boolean>;
+  detachImportedParent: MappingStore["detachImportedParent"];
   removeDelegation(delegationId: HostThreadId): Promise<void>;
   createProvisional(input: CreateProvisionalThreadInput): Promise<StoredThreadRecordV1>;
   commitReady(input: CommitReadyThreadInput): Promise<StoredThreadRecordV1>;
@@ -625,6 +626,10 @@ export class ExternalThreadRepository {
 
   detachDelegation(delegationId: HostThreadId): Promise<boolean> {
     return this.store.detachDelegation(delegationId);
+  }
+
+  detachImportedParent(id: HostThreadId, expected: string): Promise<boolean> {
+    return this.store.detachImportedParent(id, expected);
   }
 
   removeDelegation(delegationId: HostThreadId): Promise<void> {

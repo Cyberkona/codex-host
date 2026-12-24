@@ -25,7 +25,7 @@ import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { object, rpcId } from "./shared-thread-peer.js";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
-import type { ThreadTree } from "./thread-tree.js";
+import { cyclicParentChildren, type ThreadTree } from "./thread-tree.js";
 
 /** A batch denied a read slot returns the first Thread it could not start. */
 type ReadBatch = Promise<string | undefined>;
@@ -180,32 +180,6 @@ function attachedThreadSource(thread: unknown): string | undefined {
     return thread.attachedToThreadId;
   }
   return undefined;
-}
-
-function cyclicParentChildren(
-  parents: ReadonlyMap<string, string>,
-  starts: ReadonlySet<string>,
-): Set<string> {
-  const checked = new Set<string>();
-  const cyclic = new Set<string>();
-  for (const start of starts) {
-    if (checked.has(start)) continue;
-    const chain: string[] = [];
-    const positions = new Map<string, number>();
-    let current: string | undefined = start;
-    while (current !== undefined && !checked.has(current)) {
-      const position = positions.get(current);
-      if (position !== undefined) {
-        for (const child of chain.slice(position)) cyclic.add(child);
-        break;
-      }
-      positions.set(current, chain.length);
-      chain.push(current);
-      current = parents.get(current);
-    }
-    for (const child of chain) checked.add(child);
-  }
-  return cyclic;
 }
 
 export function projectDesktopTreeEdges(input: {
@@ -692,10 +666,11 @@ export class ThreadTreeWatch {
       );
     }
     const structureEpoch = this.#structureEpoch;
+    const summaries = this.options.repository.listSummaries();
     const [{ parents: rawParents, delegations: rawDelegations }, records, storedHandoffs] =
       await Promise.all([
-        this.options.tree.readWithDelegations(),
-        this.options.repository.listSummaries(),
+        this.options.tree.readWithDelegations(summaries),
+        summaries,
         this.options.repository.listThreadHandoffs?.() ?? Promise.resolve([]),
       ]);
     const external = new Map(records.map((record) => [String(record.hostThreadId), record]));

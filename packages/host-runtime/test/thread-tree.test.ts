@@ -76,6 +76,7 @@ it("reads client-origin-only delegations without requiring native pins", async (
   const record = (await repository.listDelegations())[0]!;
   const tree = new ThreadTree(
     {
+      listSummaries: async () => [],
       listDelegations: async () => [{ ...record, parentHostThreadId: id("client:local-cli") }],
     },
     async () => {
@@ -125,6 +126,7 @@ it("reads immutable delegation createdAtMs and skips invalid timestamps without 
   pins.clear();
 
   const syntheticRepo = {
+    listSummaries: async () => [],
     listDelegations: async () => [
       {
         ...records[0]!,

@@ -830,6 +830,20 @@ export class MappingStore {
     });
   }
 
+  /** Compare and clear inside the Thread's write queue, preserving its last activity. */
+  async detachImportedParent(id: HostThreadId, expected: string): Promise<boolean> {
+    let detached = false;
+    const detach = (record: StoredThreadRecordV1) => {
+      if (record.importedParentNativeSessionId !== expected || this.#delegationChildren.has(id))
+        return null;
+      delete record.importedParentNativeSessionId;
+      detached = true;
+      return record;
+    };
+    await this.#update(id, detach, true);
+    return detached;
+  }
+
   async removeDelegation(delegationId: HostThreadId): Promise<void> {
     this.#requireInitialized();
     return this.#enqueue(async () => {
@@ -880,6 +894,9 @@ export class MappingStore {
           createRequestId: input.createRequestId,
           harnessId: input.harnessId,
           ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
+          ...(input.importedParentNativeSessionId
+            ? { importedParentNativeSessionId: input.importedParentNativeSessionId }
+            : {}),
           state: "creating",
           cwd: input.cwd,
           title: input.title ?? "",

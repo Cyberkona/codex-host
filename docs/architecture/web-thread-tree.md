@@ -1,20 +1,22 @@
 # Web 会话树
 
-Web 侧栏把本机 Host 与已连接 Peer 各自的 Thread 显示成可以展开、收起的树。树关系只来自委派，只决定 Thread 在侧栏中的位置，不改变 Thread 的 Harness 归属、执行、路由、输入能力、标题或委派状态。Codex Desktop 的侧栏、置顶和归档不受影响。
+Web 侧栏把本机 Host 与已连接 Peer 各自的 Thread 显示成可以展开、收起的树。树关系来自委派或独立会话的导入记录，只决定 Thread 在侧栏中的位置，不改变 Thread 的 Harness 归属、执行、路由、输入能力、标题或委派状态。Codex Desktop 的侧栏、置顶和归档不受影响。
 
 ## 显示父 Thread
 
-每个 Thread 至多有一个显示父 Thread，即委派它的父 Thread，包括升级前已有的委派；没有委派父 Thread、已被置顶或已移入自定义分区时，在对应列表或分区的顶层显示。自定义分区只改变侧栏位置，不改变底层委派关系。
+每个 Thread 至多有一个显示父 Thread。没有可确认的父 Thread、已被置顶或已移入自定义分区时，在对应列表或分区的顶层显示。自定义分区只改变侧栏位置，不改变底层委派关系。
+
+[导入独立会话](harness-session-import.md)时，Host 将 Adapter 提供的父会话 ID 保存为子 Thread 的组织元数据。读树时按同一 Harness 的原生会话 ID 关联唯一的父 Thread。父子导入顺序不限，缺失、歧义和循环关系不生成显示边。此关联不创建委派记录，也不改变两个会话的输入能力。已有委派、附加会话和原生 Subagent 不参与导入关系匹配。
 
 外部客户端发起的委派以 `client:<name>` 作为父标识，不是 Thread，因此不产生显示父 Thread。Harness 原生 Subagent 使用自己的父子关联，不进入侧栏。
 
 ## Host 接口
 
-- `codexhost/thread/tree/read`：返回 `{ parents }`，键为子 Thread ID，值为显示父 Thread ID，只包含有委派父 Thread 且未置顶的 Thread。置顶的 Thread 不在 `parents` 中，因此是顶层，它的后代跟随它。
-- `codexhost/thread/tree/detach`：接受 `{ threadId }`，解除该委派子 Thread 与父 Thread 的关系，使其连同下级子树独立为顶层 Thread 并广播 `codexhost/thread/tree/changed`（已为顶层或外部客户端来源 `client:<name>` 时幂等返回 `detached: false`；拒绝原生只读 Subagent 与带远端 `peer:` 祖先链的 Thread 以保留 1-hop 跨机血缘）。
-- 委派关系建立后，或置顶集合变化后（Web 的 `pins/set`、Desktop 的分区移动、进程外置顶同步），Host 发出 `codexhost/thread/tree/changed`，Web 据此刷新列表。
+- `codexhost/thread/tree/read`：返回 `{ parents }`，键为子 Thread ID，值为显示父 Thread ID，只包含有显示父 Thread 且未置顶的 Thread。置顶的 Thread 不在 `parents` 中，因此是顶层，它的后代跟随它。
+- `codexhost/thread/tree/detach`：接受 `{ threadId }`，解除该子 Thread 与父 Thread 的关系，使其连同下级子树独立为顶层 Thread 并广播 `codexhost/thread/tree/changed`（已为顶层或外部客户端来源 `client:<name>` 时幂等返回 `detached: false`；拒绝原生只读 Subagent 与带远端 `peer:` 祖先链的 Thread 以保留 1-hop 跨机血缘）。
+- 导入会话、建立委派或置顶集合变化后（Web 的 `pins/set`、Desktop 的分区移动、进程外置顶同步），Host 发出 `codexhost/thread/tree/changed`，Web 据此刷新列表。
 
-独立操作与 Turn 状态写入串行执行。Mapping Store 在原委派记录上保存 `detached: true`，保留原始请求 ID、去重摘要和终态，重试创建仍返回同一 Thread。已独立的记录不参与父链查询、树展示和按父级列举。并发独立请求仅一次返回 `detached: true`。
+独立操作与 Turn 状态写入串行执行。解除导入关系时，Mapping Store 清除子 Thread 的父会话 ID，保留其原生会话映射和活动时间。解除委派关系时，在原委派记录上保存 `detached: true`，保留原始请求 ID、去重摘要和终态，重试创建仍返回同一 Thread。已独立的记录不参与父链查询、树展示和按父级列举。并发独立请求仅一次返回 `detached: true`。
 
 委派关系由 Mapping Store 的委派记录保存，`codexhost thread list --parent` 的结果与之一致。旧版本保存的手动放置文件 `thread-tree-placements.json` 不再读取，也不会被删除。
 
@@ -28,9 +30,9 @@ Web 侧栏把本机 Host 与已连接 Peer 各自的 Thread 显示成可以展�
 
 - 每次刷新列表都读取完整的 `parents`。本机 CH 会话与支持 `codexhost/thread/catalog/read` 的远端 Peer 会话摘要均投影 `threadTreeParent`（同节点显示父会话 ID 或 `null`）；草稿、跨 Host 关系、旧版 Peer（仅回退 `thread/list`）与 Codex Desktop 远程会话不投影树关系。
 - 已加载行的祖先不在当前页时，Web Server（本机及远端 Peer 侧）按 ID 单独读取同节点祖先并一起返回，最多向上 64 层。遇到环或无法确认的祖先时停止，子 Thread 显示在顶层。远端 Peer 的 `tree/read` 瞬时失败时，在同一连接 epoch 下保留最近已确认的祖先并按退避重试；回退旧版 `thread/list` 时显式清除旧树投影并保持平铺。
-- Web 侧栏归档父 Thread 时，询问是否一并归档该父 Thread 下已加载且未归档的全部委派与本机 Codex Fork 后代（含已折叠或移入自定义分区的后代，仍排除已置顶隔离的子树、远程会话及原生 Subagent）。确认框固定并列出本次候选，之后新增的 Thread 不会加入。
+- Web 侧栏归档父 Thread 时，询问是否一并归档该父 Thread 下已加载且未归档的全部委派、导入与本机 Codex Fork 后代（含已折叠或移入自定义分区的后代，仍排除已置顶隔离的子树、远程会话及原生 Subagent）。确认框固定并列出本次候选，之后新增的 Thread 不会加入。
 - Web 逐个调用原有归档路径。先等待父 Thread 写入确认，然后归档选定的后代。子 Thread 失败会显示数量并保留父 Thread 的撤销操作。撤销只恢复本次直接归档的父 Thread。
-- 兼容调用可继续使用未指定 `scope` 的归档与恢复 RPC，沿用基于完整委派树的级联。该路径在父 Thread 写入失败时停止，子 Thread 失败时返回 `session/archive-partial` 与 `details.failedSessionIds`。
+- 兼容调用可继续使用未指定 `scope` 的归档与恢复 RPC，沿用基于完整会话树的级联。该路径在父 Thread 写入失败时停止，子 Thread 失败时返回 `session/archive-partial` 与 `details.failedSessionIds`。
 - 恢复时，已知归档的后代直接恢复；未出现在 Web 已加载归档集合中的后代，先通过包含归档的 Host 目录确认状态，并跟随 `officialCursor.archived` 直到归档分支结束。整个级联共用一次确认，不读取官方活动分支；确认未归档的后代才会跳过。确认读取失败或游标重复时，相应后代按恢复失败报告，不把未知状态当作已恢复。
 - 原生 Codex 的归档补偿仅在所有者已确认、错误为 `-32600` 且消息精确匹配该 Thread ID 时触发，并按消息分两路：`no rollout found for thread id <id>` 调用 Host 的有界归档确认接口，确认成功才修复 Web 归档投影；`thread not loaded: <id>` 在只读确认该 Thread 确已不存在（`thread/read` 以同一形状失败，且 `live` 与 `archived` 两个官方目录分支沿游标翻到末尾都不列出该 ID）后，直接忘记该行并按删除上报，不写本地归档表。两条路径都不重试写操作；扫描未完成、游标不前进或身份已过期时保留原始错误。取消归档、外部 Harness 与其他错误不走该补偿。
 - 每次归档／恢复操作在异步工作前登记身份；同一 Thread 的后续操作、归档／恢复通知及连接失效会使旧操作失效。补偿在最后一次等待后同步检查身份并更新投影，过期确认不写入正在刷新列表的归档变更集合。该保护不提供跨 Desktop 与 Web 的原子归档事务。
@@ -50,7 +52,7 @@ Web 侧栏把本机 Host 与已连接 Peer 各自的 Thread 显示成可以展�
 - 视图选项的「项目排序」默认为「手动」；选「最近活动」后，「置顶」「工作区」和每个自定义分区各自按项目内已加载普通会话的最近更新时间倒序排列，同一时间或没有会话的项目保持原有相对顺序（无会话的排在后面）。活动模式下禁用项目位置的手动重排（鼠标和触控），项目移入分区、会话拖拽照常可用；排序只改变显示，不写入项目顺序，切回「手动」立即恢复。偏好保存在当前浏览器的 `dsh.workspace.view.v5`（`projectOrderBy`），缺失或未知值按手动处理。时间只来自已加载的会话目录，尚未加载的历史不计入。外部 Harness 会话的时间沿用目录中的最近更新时间，手动改名、归档/恢复和移动项目也会刷新它，因此这些操作会让所在项目上移。
 - 自定义分组内的本地项目可用鼠标在同层拖拽排序。CodexHost 在本地保存分组内顺序，刷新和重启后继续应用。新移入分组的项目优先显示。官方 Codex Desktop 的项目顺序由其自身管理。
 - 展开状态按 Thread ID 保存在当前浏览器的工作区视图设置中，默认收起。打开某个 Thread 时只展开它的祖先 Thread，不会自动展开它所属的工作区文件夹。每级缩进 24px，最多 3 级，更深的层级使用相同缩进。展开的子树左侧有圆滑转向右下斜线的肘形引导线（约 10×8px、1px 线宽），末端离子图标左缘 6px；竖线位于父图标中心右侧 1px，从父图标下缘留白后开始（根层 12px，其余层 10px），最后一个兄弟的竖线止于肘形，不穿过摘要文字。
-- 任何 Thread 都可以置顶，置顶后整棵子树一起显示在置顶区。置顶的子 Thread 立即成为顶层，不再计入原父 Thread 的子 Thread 数量、汇总状态、排序时间和归档级联；取消置顶后回到委派父 Thread 下。在 Desktop 中置顶的子 Thread 在 Web 中同样显示在置顶区。
+- 任何 Thread 都可以置顶，置顶后整棵子树一起显示在置顶区。置顶的子 Thread 立即成为顶层，不再计入原父 Thread 的子 Thread 数量、汇总状态、排序时间和归档级联；取消置顶后回到显示父 Thread 下。在 Desktop 中置顶的子 Thread 在 Web 中同样显示在置顶区。
 - 同一远端 Peer 内的委派会话按同节点建树，跨 Host 关系保持顶层平铺；Codex Desktop 远程会话及不支持目录接口的旧版 Peer 会话保持平铺显示。
 - 搜索结果保持平铺，有显示父 Thread 的结果同时显示父 Thread 标题。
 

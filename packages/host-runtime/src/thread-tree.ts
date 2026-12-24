@@ -1,3 +1,4 @@
+import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   clientThreadTreeReadParamsSchema,
@@ -18,22 +19,100 @@ function parseDelegationCreatedAtMs(value: string): number | undefined {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-/** Sidebar parents are delegation parents, excluding pins and external client origins. */
+export function cyclicParentChildren(
+  parents: ReadonlyMap<string, string>,
+  starts: Iterable<string>,
+): Set<string> {
+  const checked = new Set<string>();
+  const cyclic = new Set<string>();
+  for (const start of starts) {
+    if (checked.has(start)) continue;
+    const chain: string[] = [];
+    const positions = new Map<string, number>();
+    let current: string | undefined = start;
+    while (current !== undefined && !checked.has(current)) {
+      const position = positions.get(current);
+      if (position !== undefined) {
+        for (const child of chain.slice(position)) cyclic.add(child);
+        break;
+      }
+      positions.set(current, chain.length);
+      chain.push(current);
+      current = parents.get(current);
+    }
+    for (const child of chain) checked.add(child);
+  }
+  return cyclic;
+}
+
+/** Join independent Sessions in either import order. Archived edges allow group unarchive. */
+function importedSessionParents(
+  records: readonly StoredThreadSummaryV1[],
+  delegated: ReadonlySet<string>,
+): Map<string, string> {
+  const parents = new Map<string, string>();
+  if (!records.some((record) => record.importedParentNativeSessionId)) return parents;
+  const key = (harness: string, id: string) => JSON.stringify([harness, id]);
+  const identities = new Map<string, string | null>();
+  const pending = new Map<string, string>();
+  for (const record of records) {
+    // Keep both endpoints outside delegation (including peer and client origins) and Side Chats.
+    if (
+      record.state !== "ready" ||
+      record.ephemeral ||
+      record.showInSidebar === false ||
+      record.subagent ||
+      record.attachedToThreadId ||
+      delegated.has(record.hostThreadId)
+    )
+      continue;
+    const { hostThreadId, harnessId, importedParentNativeSessionId } = record;
+    for (const ref of [record.nativeSessionRef, record.importSourceRef]) {
+      if (!ref) continue;
+      const identity = key(harnessId, ref.nativeSessionId);
+      const previous = identities.get(identity);
+      identities.set(
+        identity,
+        previous === undefined || previous === hostThreadId ? hostThreadId : null,
+      );
+    }
+    if (importedParentNativeSessionId)
+      pending.set(hostThreadId, key(harnessId, importedParentNativeSessionId));
+  }
+  for (const [child, identity] of pending) {
+    const parent = identities.get(identity);
+    if (parent && parent !== child) parents.set(child, parent);
+  }
+  for (const id of cyclicParentChildren(parents, parents.keys())) parents.delete(id);
+  return parents;
+}
+
+/** Sidebar links do not confer delegation authority or native Subagent ownership. */
 export class ThreadTree {
   constructor(
     private readonly repository: Pick<
       ExternalThreadRepository,
-      "listDelegations" | "listThreadHandoffs"
+      "listDelegations" | "listThreadHandoffs" | "listSummaries"
     >,
     private readonly pinnedThreadIds: () => Promise<readonly string[]>,
   ) {}
 
-  async readWithDelegations(): Promise<ThreadTreeRead> {
-    const delegations = (await this.repository.listDelegations()).filter(
+  async readWithDelegations(summaries = this.repository.listSummaries()): Promise<ThreadTreeRead> {
+    const [allDelegations, records] = await Promise.all([
+      this.repository.listDelegations(),
+      summaries,
+    ]);
+    const imported = importedSessionParents(
+      records,
+      new Set(allDelegations.map((entry) => entry.childHostThreadId)),
+    );
+    const delegations = allDelegations.filter(
       (entry) => !isSyntheticOrigin(entry.parentHostThreadId),
     );
     const pinned = new Set(
-      delegations.length ? await runInCachedPinRead(() => this.pinnedThreadIds()) : [],
+      delegations.length || imported.size
+        ? await runInCachedPinRead(() => this.pinnedThreadIds())
+        : [],
     );
     const parents: Array<[string, string]> = [];
     const metadata: Array<[string, ThreadTreeDelegation]> = [];
@@ -46,6 +125,9 @@ export class ThreadTree {
       if (createdAtMs !== undefined) {
         metadata.push([entry.childHostThreadId, { createdAtMs }]);
       }
+    }
+    for (const [child, parent] of imported) {
+      if (!pinned.has(child)) parents.push([child, parent]);
     }
     return { parents: Object.fromEntries(parents), delegations: Object.fromEntries(metadata) };
   }

@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { HarnessSessionImporter } from "../src/harness-session-import.js";
 import { SessionImportRequests } from "../src/session-import-requests.js";
+import { ThreadTree } from "../src/thread-tree.js";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -87,6 +88,57 @@ function dshAdapter(cwd: string) {
 }
 
 describe("Generic native Session import", () => {
+  it.each([true, false])(
+    "links independent imported conversations across restarts (child first: %s)",
+    async (childFirst) => {
+      const f = await fixture();
+      // An identical native ID in another Harness must never become the parent.
+      expect(await f.importer.import("same-native-id")).toMatchObject({ ok: true });
+      const adapter = dshAdapter(f.cwd);
+      const parent = (await adapter.sessionImport.resolveCandidate()).value;
+      const child: HarnessSessionImportSource = {
+        candidate: { ...parent.candidate, nativeSessionId: "child", cwd: f.root },
+        nativeRef: { ...parent.nativeRef, nativeSessionId: "child" },
+        parentNativeSessionId: parent.candidate.nativeSessionId,
+      };
+      const importer = new HarnessSessionImporter({
+        harnessId: adapter.harnessId,
+        adapter,
+        repository: f.repository,
+      });
+      const importOne = async (value: HarnessSessionImportSource) => {
+        adapter.sessionImport.resolveCandidate.mockResolvedValueOnce({ ok: true, value });
+        const outcome = await importer.import(value.candidate.nativeSessionId);
+        if (!outcome.ok) throw new Error(outcome.error.message);
+        expect(outcome.thread).toMatchObject({ parentThreadId: null, canAcceptDirectInput: null });
+        return outcome.threadId;
+      };
+      const first = await importOne(childFirst ? child : parent);
+      expect(await new ThreadTree(f.repository, async () => []).read()).toEqual({ parents: {} });
+      const second = await importOne(childFirst ? parent : child);
+      const childId = childFirst ? first : second;
+      const parentId = childFirst ? second : first;
+      await f.repository.close();
+      const reopened = new ExternalThreadRepository(new MappingStore({ directory: f.directory }));
+      await reopened.initialize();
+      cleanup.push(() => reopened.close());
+      const pins: string[] = [];
+      const tree = new ThreadTree(reopened, async () => pins);
+      expect(await tree.readWithDelegations()).toEqual({
+        parents: { [childId]: parentId },
+        delegations: {},
+      });
+      expect(await reopened.listDelegations()).toEqual([]);
+      pins.push(childId);
+      expect(await tree.read()).toEqual({ parents: {} });
+      pins.pop();
+      // Group unarchive traverses archived descendants through the same tree.
+      await reopened.setArchived(childId, true);
+      await reopened.setArchived(parentId, true);
+      expect(await tree.read()).toEqual({ parents: { [childId]: parentId } });
+    },
+  );
+
   it("persists Pi's exact locator, coalesces imports, and survives a mapping store restart without starting an Agent", async () => {
     const f = await fixture();
     const outcomes = await Promise.all([
@@ -211,6 +263,7 @@ describe("Generic native Session import", () => {
         locator: { sessionFile: "/untrusted" },
       },
       { harnessId: "pi", nativeSessionId: "same-native-id", cwd: "/untrusted" },
+      { harnessId: "pi", nativeSessionId: "same-native-id", parentNativeSessionId: "untrusted" },
     ])
       expect(await request("codexhost/harness/session-import/import", params)).toMatchObject({
         body: { error: { code: -32602 } },

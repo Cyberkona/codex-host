@@ -22,6 +22,7 @@ export function threadMetadataOf(
 /** The record as written to the Thread file, which older releases must still accept. */
 export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThreadRecordV1 {
   const {
+    importedParentNativeSessionId,
     usageSnapshot,
     turnTimes,
     preview,
@@ -32,6 +33,7 @@ export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThrea
     ...core
   } = record;
   void [
+    importedParentNativeSessionId,
     usageSnapshot,
     turnTimes,
     preview,
