@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 
 function projectDirectoryName(cwd: string): string {
   return cwd.replace(/[^A-Za-z0-9]/gu, "-");
@@ -72,12 +72,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Reads the complete append-only Claude Code main-session transcript.
+ * Reads the complete append-only Claude Code main or Subagent transcript.
  *
  * The Agent SDK's getSessionMessages() intentionally follows one parentUuid
  * branch. Claude can attach a later prompt to a system record before the prior
  * assistant terminal, which makes that otherwise valid branch omit prior
- * assistant messages. History recovery needs every persisted main-session
+ * assistant messages. History recovery needs every persisted
  * message and attachment in transcript order instead. Like the native SDK, resolve
  * repeated UUIDs to their last record (including metadata), retaining first-seen order.
  */
@@ -85,9 +85,20 @@ export async function readClaudeTranscript(input: {
   cwd: string;
   environment: NodeJS.ProcessEnv;
   sessionId: string;
+  nativeSubagentId?: string;
 }): Promise<unknown[] | null> {
-  const transcript = await findClaudeTranscript(input);
+  let transcript = await findClaudeTranscript(input);
   if (!transcript) return null;
+  if (input.nativeSubagentId !== undefined) {
+    if (!/^[A-Za-z0-9_-]+$/u.test(input.nativeSubagentId)) return null;
+    transcript = path.join(
+      path.dirname(transcript),
+      input.sessionId,
+      "subagents",
+      `agent-${input.nativeSubagentId}.jsonl`,
+    );
+    if (!(await lstat(transcript).catch(() => null))?.isFile()) return null;
+  }
   const messages = new Map<string, Record<string, unknown>>();
   for await (const line of transcriptLines(transcript)) {
     if (line.trim().length === 0) continue;
@@ -105,6 +116,13 @@ export async function readClaudeTranscript(input: {
     ) {
       continue;
     }
+    if (
+      input.nativeSubagentId !== undefined &&
+      (entry.sessionId !== input.sessionId ||
+        entry.agentId !== input.nativeSubagentId ||
+        entry.isSidechain !== true)
+    )
+      continue;
     messages.set(entry.uuid, { ...entry, session_id: input.sessionId });
   }
   return [...messages.values()];

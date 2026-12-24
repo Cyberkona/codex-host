@@ -6,6 +6,7 @@ import {
 } from "../src/client/related-threads/SubagentAvatar.tsx";
 import {
   buildSubagentGroupModel,
+  groupSubagentRows,
   formatElapsedDuration,
   formatRelatedRelativeTime,
   formatSubagentGroupSummary,
@@ -68,6 +69,21 @@ describe("SubagentAvatar deterministic hashing", () => {
 });
 
 describe("subagent-group-model", () => {
+  it("groups nested agents with their direct parent while retaining other pages' children", () => {
+    const items = [
+      makeSummary("nested", { parentSubagentId: "direct" }),
+      makeSummary("other"),
+      makeSummary("direct"),
+      makeSummary("orphan", { parentSubagentId: "outside-page" }),
+    ];
+    expect(groupSubagentRows(items).map((row) => row.childId)).toEqual([
+      "other",
+      "direct",
+      "nested",
+      "orphan",
+    ]);
+  });
+
   it("filters empty-target wait collab calls while preserving non-empty wait and other actions", () => {
     expect(isEmptySubagentWait(makeCollab({ tool: "wait" }))).toBe(true);
     expect(isEmptySubagentWait(makeCollab({ tool: "wait", receiverThreadIds: ["child-1"] }))).toBe(

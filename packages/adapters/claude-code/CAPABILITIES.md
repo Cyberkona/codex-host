@@ -37,7 +37,7 @@
 | B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 支持 | src/native-message.ts、tool-lifecycle.ts、claude-tool-item.ts、file-change.ts、task-tracker.ts、sdk-transport.ts | test/native-message.test.ts、file-change.test.ts、claude-history.test.ts、sdk-transport.test.ts；claude-code-adapter.test.ts、claude-history.test.ts 的 MCP/WebSearch 用例 | 历史不把普通附件当用户输入；任务工具见下；`mcp__<server>__<tool>` 显示为 MCP 工具调用，成功的 WebSearch 显示为网页搜索、失败的保留通用工具卡及错误，实时与历史同一映射；Monitor 仍为通用工具卡 |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | src/sdk-transport.ts、claude-code-adapter.ts | test/sdk-transport.test.ts、claude-code-adapter.test.ts | 使用公共 Interaction |
 | B10 | 提问 | 原生有则必做 | P0 | 支持 | src/sdk-transport.ts、claude-code-adapter.ts | test/sdk-transport.test.ts、claude-code-adapter.test.ts | 使用原生问题回调 |
-| B11 | 原生 Subagent | 原生有则必做 | P2 | 支持 | src/subagent-lifecycle.ts、claude-history.ts | test/claude-history.test.ts、native-message.test.ts | 根级与子 Agent 不混淆 |
+| B11 | 原生 Subagent | 原生有则必做 | P2 | 支持 | src/subagent-lifecycle.ts、claude-history.ts、claude-subagent-history.ts | test/claude-history.test.ts、claude-session-import.test.ts、native-message.test.ts | 读取历史时，根据同一会话下的原生转录、toolUseId 与 parentAgentId 还原 Agent / Task 及嵌套子代理。旧版记录可按工具结果中的代理 ID 匹配。缺少转录或身份不明确时保留工具记录。子代理按需只读查看。 |
 | B12 | 自主 Turn | 原生有则必做 | P1 | 受限 | src/claude-code-adapter.ts、background-occupancy.ts | test/claude-code-adapter.autonomous.test.ts | 后台通知与人类输入分别处理 |
 | B13 | 会话用量 | 原生有则必做 | P1 | 支持 | src/claude-usage.ts | test/claude-usage.test.ts | 费用来源如实报告 |
 | B14 | 请求级计量 | 原生有则必做 | P2 | 支持 | src/usage-estimate.ts、claude-code-adapter.ts | test/usage-estimate.test.ts | 原生 usage 与估算区分 |
@@ -48,7 +48,7 @@
 | C3 | 版本检查与更新 | 必做 | P1 | 支持 | src/installation.ts | test/installation.test.ts | 本次不更新 CLI |
 | C4 | 首次安装 | 可选 | P2 | 支持 | src/plugin.ts | createHarnessInstaller 原生安装命令 | 本次未执行安装 |
 | C5 | 自定义启动路径 | 条件必做 | P1 | 支持 | src/plugin.ts、command.ts | test/command.test.ts | 使用公共 launchCommand 环境 |
-| C6 | 会话导入 | 可选 | P2 | 支持 | src/claude-session-import.ts | test/claude-session-import.test.ts | 本次不新建导入映射 |
+| C6 | 会话导入 | 可选 | P2 | 支持 | src/claude-session-import.ts、claude-desktop-sessions.ts | test/claude-session-import.test.ts | 默认配置目录下按 macOS Claude Desktop 同一配置的本地会话元数据恢复标题、工作区、父会话。已归档、临时 BTW 和被取代的旧记录不单独导入。仅允许已确认分叉来源的历史前缀。自定义配置目录独立发现。 |
 | C7 | 全局用量统计 | 可选 | P2 | 支持 | src/claude-usage-statistics.ts | test/claude-usage-statistics.test.ts | 只读原生数据 |
 | C8 | 账号额度 | 可选 | P2 | 受限 | src/account-usage.ts | test/account-usage.test.ts | 依原生账号与可用额度接口，不读出凭据 |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json、tsconfig.json | `npm run build:typescript` | 包含插件打包，已通过 |

@@ -306,19 +306,17 @@ function applyThreadMetadataPatch(
   patch: ThreadMetadataPatch,
 ): StoredThreadRecordV1 {
   const next = { ...current };
+  for (const key of ["importedParentNativeSessionId", "preview", "projectId"] as const) {
+    const value = patch[key];
+    if (value === null) delete next[key];
+    else if (value !== undefined) next[key] = value;
+  }
+  if (patch.importedUnread !== undefined) next.importedUnread = patch.importedUnread;
   if (patch.cwd !== undefined) {
     if (!patch.cwd || !path.isAbsolute(patch.cwd)) {
       throw new Error("External Thread cwd must be an absolute path");
     }
     next.cwd = patch.cwd;
-  }
-  if (patch.preview !== undefined) {
-    if (patch.preview === null) delete next.preview;
-    else next.preview = patch.preview;
-  }
-  if (patch.projectId !== undefined) {
-    if (patch.projectId === null) delete next.projectId;
-    else next.projectId = patch.projectId;
   }
   if (patch.projectlessWorkspace !== undefined) {
     if (patch.projectlessWorkspace === null) delete next.projectlessWorkspace;
@@ -880,6 +878,10 @@ export class MappingStore {
           createRequestId: input.createRequestId,
           harnessId: input.harnessId,
           ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
+          ...(input.importedParentNativeSessionId
+            ? { importedParentNativeSessionId: input.importedParentNativeSessionId }
+            : {}),
+          ...(input.importedUnread === undefined ? {} : { importedUnread: input.importedUnread }),
           state: "creating",
           cwd: input.cwd,
           title: input.title ?? "",
@@ -1694,7 +1696,9 @@ export class MappingStore {
         return sameJson(next, current) ? null : next;
       },
       // Backfilling display hints or migrating a renamed cwd is not new conversation activity.
-      Object.keys(patch).every((key) => key === "preview" || key === "cwd"),
+      Object.keys(patch).every((key) =>
+        ["preview", "cwd", "importedParentNativeSessionId", "importedUnread"].includes(key),
+      ),
     );
   }
 

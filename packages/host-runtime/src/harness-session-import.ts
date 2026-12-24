@@ -257,6 +257,8 @@ export class HarnessSessionImporter {
         createExternalThreadRecordInput({
           harnessId: this.#harnessId,
           cwd: candidate.cwd,
+          importedParentNativeSessionId: candidate.parentNativeSessionId,
+          importedUnread: candidate.importedUnread,
           ...(candidate.title ? { title: candidate.title } : {}),
           transportModelId: transportModelIdForHarness(this.#harnessId),
           ephemeral: false,
@@ -300,6 +302,8 @@ export class HarnessSessionImporter {
       ephemeral: false,
       historyMode: "paginated",
       importSourceRef: source.nativeRef,
+      importedParentNativeSessionId: source.candidate.parentNativeSessionId,
+      importedUnread: source.candidate.importedUnread,
       createRequestId: `session-import:${this.#harnessId}:${createHash("sha256").update(source.nativeRef.nativeSessionId).digest("hex")}`,
     });
     let provisional: StoredThreadRecordV1;

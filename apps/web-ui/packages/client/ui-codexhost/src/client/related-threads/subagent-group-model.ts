@@ -1,6 +1,33 @@
 import type { RelatedThreadCollabItem, RelatedThreadSummary } from "@codexhost/shared-contracts";
 import { relativeTime } from "@deepseek-ai/dsh-client-ui-primitives";
 
+/** Keep the catalog's order for siblings. A parent can be in a different status bucket or page. */
+export function groupSubagentRows(items: RelatedThreadSummary[]): RelatedThreadSummary[] {
+  if (!items.some((item) => item.parentSubagentId)) return items;
+  const remaining = new Set(items.map((item) => item.childId));
+  const children = new Map<string, RelatedThreadSummary[]>();
+  for (const item of items) {
+    const parent = item.parentSubagentId;
+    if (!parent || !remaining.has(parent)) continue;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(item);
+    children.set(parent, siblings);
+  }
+  const stack = items
+    .filter((item) => !item.parentSubagentId || !remaining.has(item.parentSubagentId))
+    .reverse();
+  const rows: RelatedThreadSummary[] = [];
+  while (stack.length) {
+    const row = stack.pop()!;
+    if (!remaining.delete(row.childId)) continue;
+    rows.push(row);
+    const nested = children.get(row.childId);
+    if (nested) stack.push(...nested.reverse());
+  }
+  // Do not hide any rows if a malformed lineage contains a cycle.
+  return rows.concat(items.filter((item) => remaining.has(item.childId)));
+}
+
 export type SubagentStatusBucketKey =
   "active" | "completed" | "failed" | "interrupted" | "stopped" | "unavailable";
 

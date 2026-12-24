@@ -17,38 +17,35 @@ export function SessionRowContent({
   ambient?: ReactNode;
   titlePrefix?: ReactNode;
   title: string;
-  /** Set on rows that fold: the icon then toggles instead of opening the session. */
+  /** Parent rows have a dedicated fold button beside the persistent session identity. */
   onIdentityClick?: MouseEventHandler<HTMLElement>;
   identityLabel?: string | undefined;
   identityControls?: string | undefined;
   identityExpanded?: boolean | undefined;
   children?: ReactNode;
 }) {
-  const content = (
-    <>
-      {identity}
-      <span className={css.statusOverlay}>{ambient}</span>
-    </>
-  );
   return (
     <>
-      {onIdentityClick ? (
-        <button
-          type="button"
-          className={`${css.slot} ${css.identityButton}`}
-          onClick={onIdentityClick}
-          data-thread-icon-toggle
-          aria-label={identityLabel}
-          title={identityLabel}
-          aria-expanded={identityExpanded}
-          aria-controls={identityControls}
-        >
-          {content}
-          <span className={css.foldChevron} aria-hidden="true" />
-        </button>
-      ) : (
-        <span className={css.slot}>{content}</span>
-      )}
+      <span className={css.sessionIdentity}>
+        {onIdentityClick && (
+          <button
+            type="button"
+            className={css.identityButton}
+            onClick={onIdentityClick}
+            data-thread-icon-toggle
+            aria-label={identityLabel}
+            title={identityLabel}
+            aria-expanded={identityExpanded}
+            aria-controls={identityControls}
+          >
+            <span className={css.foldChevron} aria-hidden="true" />
+          </button>
+        )}
+        <span className={css.slot}>
+          {identity}
+          <span className={css.statusOverlay}>{ambient}</span>
+        </span>
+      </span>
       <span className={css.titleGroup}>
         {titlePrefix}
         <span data-session-title className={css.title}>

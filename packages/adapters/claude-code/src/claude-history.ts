@@ -1,4 +1,5 @@
 import type {
+  HarnessSubagentCapability,
   HistoricalTurnOutcome,
   HostItemSnapshot,
   HostItemOutcome,
@@ -21,11 +22,17 @@ import {
   isClaudeSubagentToolUse,
 } from "./native-message.js";
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
+import {
+  historicalClaudeDelegation,
+  nestedClaudeSubagents,
+  type ClaudeSubagentFiles,
+} from "./claude-subagent-history.js";
 import { claudeToolItem, type ClaudeToolItem } from "./claude-tool-item.js";
 import { claudeTranscriptItemId } from "./item-identity.js";
 import { readClaudeQueuedCommand } from "./claude-queued-command.js";
 import { isClaudeNarrationSignature } from "./thinking-signature.js";
 import { ClaudeTaskTracker, isClaudeTaskTool } from "./task-tracker.js";
+import type { ClaudeAdapterDependencies } from "./transport.js";
 
 interface ClaudeHistoryRecord {
   uuid: string;
@@ -40,6 +47,7 @@ interface ClaudeHistoryRecord {
   forkSourceUuid?: string;
   /** Native structured Tool results by call ID, as the live Tool lifecycle receives them. */
   structuredResults?: Map<string, JsonValue>;
+  subagentIds?: Map<string, string>;
 }
 
 type ClaudeHistoryMessage = ClaudeHistoryRecord &
@@ -310,6 +318,9 @@ function conversationMessages(values: unknown[], sessionId: string): ClaudeHisto
           sends.set(event.callId, event.nativeSubagentId);
         } else if (event.background) occupancy.occupySpawn(event.callId, event.nativeSubagentId);
       } else if (event.type === "subagent.completed") {
+        if (event.nativeSubagentId && !event.isError) {
+          (message.subagentIds ??= new Map()).set(event.callId, event.nativeSubagentId);
+        }
         if (sends.has(event.callId)) {
           const agentId = event.nativeSubagentId ?? sends.get(event.callId);
           if (!event.isError && event.continuesInBackground !== false && agentId) {
@@ -446,8 +457,9 @@ export function mapClaudeSnapshot(
   sessionId: string,
   mcpServers?: readonly string[],
   tasks = new ClaudeTaskTracker(),
+  files: ClaudeSubagentFiles = [],
 ): HostThreadSnapshot {
-  return mapClaudeSnapshotWithCheckpointIds(values, sessionId, mcpServers, tasks).snapshot;
+  return mapClaudeSnapshotWithCheckpointIds(values, sessionId, mcpServers, tasks, files).snapshot;
 }
 
 /**
@@ -461,6 +473,7 @@ export function mapClaudeSnapshotWithCheckpointIds(
   sessionId: string,
   mcpServers?: readonly string[],
   tasks = new ClaudeTaskTracker(),
+  files: ClaudeSubagentFiles = [],
 ): { snapshot: HostThreadSnapshot; turnCheckpointIds: string[][] } {
   const messages = conversationMessages(values, sessionId);
   const turns: HostThreadSnapshot["turns"] = [];
@@ -480,6 +493,9 @@ export function mapClaudeSnapshotWithCheckpointIds(
     const results = toolResultBlocks(turnMessages);
     const structuredResults = new Map(
       turnMessages.flatMap(({ structuredResults }) => [...(structuredResults ?? [])]),
+    );
+    const subagentIds = new Map(
+      turnMessages.flatMap(({ subagentIds }) => [...(subagentIds ?? [])]),
     );
     const checkpointIndex = turnMessages.findLastIndex(isCheckpointCandidate);
     const lastSteering = turnMessages.findLastIndex(({ type }) => type === "steering");
@@ -661,6 +677,20 @@ export function mapClaudeSnapshotWithCheckpointIds(
             toolItem !== null
               ? claudeTranscriptItemId(user.uuid, "tool", toolItem)
               : hostItemIdSchema.parse(`claude-item-v1-${message.uuid}-tool-${blockIndex}`);
+          if (!message.nested && !failed && toolItem === null) {
+            const delegation = historicalClaudeDelegation(
+              files,
+              undefined,
+              itemId,
+              block,
+              subagentIds.get(block.id),
+              output,
+            );
+            if (delegation) {
+              items.push({ item: delegation, outcome: toolOutcome });
+              continue;
+            }
+          }
           if (
             block.name === "Bash" &&
             isRecord(block.input) &&
@@ -709,7 +739,11 @@ export function mapClaudeSnapshotWithCheckpointIds(
     });
     index = end;
   }
-  return { snapshot: { turns }, turnCheckpointIds };
+  const nestedSubagents = nestedClaudeSubagents(files);
+  return {
+    snapshot: { turns, ...(nestedSubagents.length ? { nestedSubagents } : {}) },
+    turnCheckpointIds,
+  };
 }
 
 function historyToolItem(
@@ -756,7 +790,7 @@ function resultSubagentId(
   value: Record<string, unknown>,
   block: Record<string, unknown>,
 ): string | undefined {
-  const nativeResult = value.tool_use_result;
+  const nativeResult = value.tool_use_result ?? value.toolUseResult;
   if (isRecord(nativeResult)) {
     const structured = nativeResult.agentId ?? nativeResult.agent_id ?? nativeResult.task_id;
     if (typeof structured === "string" && structured.length > 0) return structured;
@@ -793,11 +827,35 @@ function subagentPrompt(values: unknown[], nativeSubagentId: string): string | u
   return undefined;
 }
 
+export async function readClaudeChildSnapshot(
+  dependencies: ClaudeAdapterDependencies,
+  input: Parameters<HarnessSubagentCapability["readSnapshot"]>[0],
+): Promise<HostThreadSnapshot> {
+  const { cwd, nativeSubagentId } = input;
+  const sessionId = input.parent.nativeSessionId;
+  const [messages, files] = await Promise.all([
+    dependencies.readSubagentMessages({ cwd, sessionId, nativeSubagentId }),
+    dependencies.readSubagentFiles?.({ cwd, sessionId }),
+  ]);
+  const parent = files?.find((file) => file.id === nativeSubagentId)?.parentId;
+  const parentMessages = parent
+    ? await dependencies.readSubagentMessages({ cwd, sessionId, nativeSubagentId: parent })
+    : await dependencies.readSessionMessages({ cwd, sessionId });
+  return mapClaudeSubagentSnapshot(
+    messages,
+    sessionId,
+    nativeSubagentId,
+    parentMessages ?? [],
+    files,
+  );
+}
+
 export function mapClaudeSubagentSnapshot(
   values: unknown[],
   parentSessionId: string,
   nativeSubagentId: string,
   parentValues: unknown[] = [],
+  files: ClaudeSubagentFiles = [],
 ): HostThreadSnapshot {
   const messages = conversationMessages(
     values.map((value) => (isRecord(value) ? { ...value, session_id: parentSessionId } : value)),
@@ -877,6 +935,20 @@ export function mapClaudeSubagentSnapshot(
               },
             }
           : { status: "succeeded" };
+        if (!failed) {
+          const delegation = historicalClaudeDelegation(
+            files,
+            nativeSubagentId,
+            itemId,
+            block,
+            undefined,
+            output,
+          );
+          if (delegation) {
+            items.push({ item: delegation, outcome: toolOutcome });
+            continue;
+          }
+        }
         if (
           block.name === "Bash" &&
           isRecord(block.input) &&

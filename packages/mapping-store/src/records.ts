@@ -5,6 +5,7 @@ import {
 import {
   HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH,
   harnessIdSchema,
+  harnessSessionImportIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
   nativeCheckpointRefSchema,
@@ -163,6 +164,10 @@ export type StoredUsageSnapshotV1 = z.infer<typeof storedUsageSnapshotV1Schema>;
 
 /** Thread presentation/organization metadata, stored separately from its identity and mappings. */
 const storedThreadMetadataFieldsShape = {
+  /** Sidebar-only parent identity, resolved within the imported Thread's Harness. */
+  importedParentNativeSessionId: harnessSessionImportIdSchema.optional().catch(undefined),
+  /** Initial unread status at import, independent of subsequent client-side read receipts. */
+  importedUnread: z.boolean().optional().catch(undefined),
   usageMeasurements: z
     .object({ nativeSessionRef: nativeSessionRefSchema, values: usageMeasurementsSchema })
     .strict()
@@ -187,6 +192,8 @@ const storedThreadMetadataFieldsShape = {
 };
 
 export const THREAD_METADATA_FIELDS = [
+  "importedParentNativeSessionId",
+  "importedUnread",
   "usageMeasurements",
   "usageSnapshot",
   "turnTimes",
@@ -375,6 +382,8 @@ export interface FindRecentDelegationInput {
  * unchanged; `null` clears the stored value.
  */
 export interface ThreadMetadataPatch {
+  importedParentNativeSessionId?: string | null;
+  importedUnread?: boolean;
   cwd?: string;
   preview?: string | null;
   projectId?: string | null;
@@ -392,6 +401,8 @@ export interface CreateProvisionalThreadInput {
   createRequestId: string;
   harnessId: HarnessId;
   importSourceRef?: NativeSessionRef;
+  importedParentNativeSessionId?: string;
+  importedUnread?: boolean;
   cwd: string;
   title?: string;
   transportModelId: string;

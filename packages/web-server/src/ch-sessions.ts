@@ -1370,6 +1370,7 @@ export class ChSessions {
       activeFlagsOf(row.status),
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
+      this.tree.importedUnread(row.id),
       descendantCounts?.get(row.id) ?? 0,
       this.archiveForkParent(row),
       row.canAcceptDirectInput !== false,
@@ -1387,6 +1388,7 @@ export class ChSessions {
       title: threadListTitle(row),
       codexhostHandoffTarget: this.tree.continuation(row.id),
       threadTreeParent: this.tree.parent(row.id),
+      ...(this.tree.importedUnread(row.id) ? { importedUnread: true } : {}),
       threadTreeDescendantCount:
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row),
@@ -1731,6 +1733,7 @@ export class ChSessions {
       view = history;
       view.log.setProjection("threadReference", { hostId: "local" });
       view.log.setProjection("threadTreeParent", this.tree.parent(id));
+      if (this.tree.importedUnread(id)) view.log.setProjection("importedUnread", true);
       view.log.setProjection("codexhostHandoffTarget", this.tree.continuation(id));
       view.log.setProjection(
         "threadTreeDescendantCount",
@@ -2066,6 +2069,7 @@ export class ChSessions {
         ? { [WEB_HANDOFF_PROJECTION]: this.handoffs.get(row.id) ?? null }
         : {}),
       threadTreeParent: this.tree.parent(row.id),
+      ...(this.tree.importedUnread(row.id) ? { importedUnread: true } : {}),
       threadTreeDescendantCount:
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row, harnessId),

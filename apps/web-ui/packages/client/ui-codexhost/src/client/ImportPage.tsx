@@ -35,6 +35,7 @@ import {
   type SessionImportOpenSession,
   type SessionImportSource,
 } from "./session-import-host-adapter.ts";
+import { WorkspaceImportDialog } from "./WorkspaceImportDialog.tsx";
 import css from "./ImportPage.module.css";
 
 export interface ImportPageFace {
@@ -151,6 +152,11 @@ export function ImportPage({
   const [retryingOpen, setRetryingOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [imported, setImported] = useState<Record<string, string>>({});
+  const [workspaceSource, setWorkspaceSource] = useState<{
+    adapter: SessionImportHostAdapter;
+    harnessId: HarnessId;
+    hostId: string | undefined;
+  } | null>(null);
   const [isComposing, setIsComposing] = useState(false);
 
   const pending = useRef(false);
@@ -292,7 +298,7 @@ export function ImportPage({
       ? `~${path.slice(home.length)}`
       : path;
 
-  const isLocked = busy !== null || retryingOpen;
+  const isLocked = busy !== null || retryingOpen || workspaceSource !== null;
 
   const choose = async (candidate: SessionImportCandidate): Promise<void> => {
     const signal = lifetime.current?.signal;
@@ -463,6 +469,20 @@ export function ImportPage({
             {isDesktop && <p className={css.note}>{t("import.availabilityNote")}</p>}
           </div>
           <div className={css.headerActions}>
+            {active === "claude-code" && showSearch && (
+              <Button
+                variant="outline"
+                size="sm"
+                className={css.workspaceButton}
+                icon={<IconFolderCloseRegular size={14} />}
+                disabled={isLocked || isLoading}
+                onClick={() =>
+                  setWorkspaceSource({ adapter, harnessId: active, hostId: selectedHostId })
+                }
+              >
+                {t("import.workspace")}
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -480,6 +500,20 @@ export function ImportPage({
             </div>
           )}
         </header>
+
+        {workspaceSource !== null && (
+          <WorkspaceImportDialog
+            t={t}
+            {...workspaceSource}
+            onClose={(changed) => {
+              setWorkspaceSource(null);
+              if (changed) {
+                resetList();
+                setReload((current) => current + 1);
+              }
+            }}
+          />
+        )}
 
         {showHostSelector && (
           <div className={css.selectorRow}>

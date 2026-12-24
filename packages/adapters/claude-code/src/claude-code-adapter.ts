@@ -108,10 +108,11 @@ import { remapForkedSessionReferences } from "./claude-fork-references.js";
 import {
   isPersistedClaudeMessageId,
   mapClaudeSnapshot,
-  mapClaudeSubagentSnapshot,
+  readClaudeChildSnapshot,
 } from "./claude-history.js";
 import { claudeTranscriptItemId } from "./item-identity.js";
 import { readClaudeTranscript } from "./claude-transcript.js";
+import { readClaudeSubagentFiles } from "./claude-subagent-history.js";
 import { readClaudeQueuedCommand } from "./claude-queued-command.js";
 import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
@@ -739,6 +740,7 @@ class ClaudeHarnessSession implements HarnessSession {
   /** This Session's folder's inspected catalog, which says what Thinking each Model accepts. */
   readonly #modelCatalog: () => HarnessModelCatalog | undefined;
   readonly #readSessionMessages: ClaudeAdapterDependencies["readSessionMessages"];
+  readonly #readSubagentFiles: ClaudeAdapterDependencies["readSubagentFiles"];
   readonly #sessionId: string;
   readonly #toolOutputLimit: number;
   readonly #backgroundCommands: ClaudeBackgroundCommandItems;
@@ -837,6 +839,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#bypassPermissionsAvailable = options.bypassPermissionsAvailable;
     this.#randomUUID = dependencies.randomUUID;
     this.#readSessionMessages = dependencies.readSessionMessages;
+    this.#readSubagentFiles = dependencies.readSubagentFiles;
     this.#cancelTimeoutMs = options.cancelTimeoutMs;
     this.#closeTimeoutMs = closeTimeoutMs;
     this.#closeBudgetMs = options.closeBudgetMs;
@@ -1016,7 +1019,17 @@ class ClaudeHarnessSession implements HarnessSession {
       }
       try {
         const tasks = new ClaudeTaskTracker();
-        const snapshot = mapClaudeSnapshot(messages, this.#sessionId, this.#mcpServers, tasks);
+        const files = await this.#readSubagentFiles?.({
+          cwd: this.#cwd,
+          sessionId: this.#sessionId,
+        });
+        const snapshot = mapClaudeSnapshot(
+          messages,
+          this.#sessionId,
+          this.#mcpServers,
+          tasks,
+          files,
+        );
         // Native tasks outlive a Turn; later status-only updates apply to the restored list.
         this.#taskTracker.replaceWith(tasks);
         return { ok: true, value: { ...snapshot, state: this.#state } };
@@ -3543,10 +3556,12 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       };
     }
     try {
+      const sessionId = input.nativeRef.nativeSessionId;
+      const files = await this.#dependencies.readSubagentFiles?.({ cwd: input.cwd, sessionId });
       return {
         ok: true,
         value: {
-          ...mapClaudeSnapshot(messages, input.nativeRef.nativeSessionId),
+          ...mapClaudeSnapshot(messages, sessionId, undefined, undefined, files),
           persistentPlan: true,
         },
       };
@@ -3576,25 +3591,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         };
       }
       try {
-        const [messages, parentMessages] = await Promise.all([
-          this.#dependencies.readSubagentMessages({
-            cwd: input.cwd,
-            sessionId: input.parent.nativeSessionId,
-            nativeSubagentId: input.nativeSubagentId,
-          }),
-          this.#dependencies.readSessionMessages({
-            cwd: input.cwd,
-            sessionId: input.parent.nativeSessionId,
-          }),
-        ]);
         return {
           ok: true,
-          value: mapClaudeSubagentSnapshot(
-            messages,
-            input.parent.nativeSessionId,
-            input.nativeSubagentId,
-            parentMessages ?? [],
-          ),
+          value: await readClaudeChildSnapshot(this.#dependencies, input),
         };
       } catch {
         return {
@@ -3736,16 +3735,17 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         if (!info) return undefined;
         return info.cwd ? { cwd: info.cwd } : {};
       },
-      readSessionMessages: async ({ cwd, sessionId }) => {
-        const transcript = await readClaudeTranscript({
-          cwd,
-          environment: options.environment ?? process.env,
-          sessionId,
+      readSessionMessages: (input) => readClaudeTranscript({ ...input, environment }),
+      readSubagentFiles: (input) => readClaudeSubagentFiles({ ...input, environment }),
+      readSubagentMessages: async (input) => {
+        // The SDK follows only one branch, which can omit earlier child delegations.
+        const messages = await readClaudeTranscript({ ...input, environment });
+        if (messages?.length) return messages;
+        const { cwd, sessionId, nativeSubagentId } = input;
+        return (await loadClaudeSdk()).getSubagentMessages(sessionId, nativeSubagentId, {
+          dir: cwd,
         });
-        return transcript;
       },
-      readSubagentMessages: async ({ cwd, sessionId, nativeSubagentId }) =>
-        (await loadClaudeSdk()).getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
     };
   }
 

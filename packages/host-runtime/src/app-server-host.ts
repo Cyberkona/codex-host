@@ -354,6 +354,7 @@ import {
   type ThreadOwnership,
 } from "@codexhost/shared-contracts";
 import { executeExternalThreadFork } from "./external-thread-fork.js";
+import { isCurrentSubagentDescendant } from "./external-subagent-threads.js";
 import type { DelegationControlRegistry } from "./delegation-control-registry.js";
 import { executeThreadHandoff } from "./thread-handoff-executor.js";
 import {
@@ -9872,6 +9873,13 @@ export class AppServerHost {
       return rpcError(request, -32602, "Invalid Thread detach parameters.");
     }
     const { threadId } = parsed.data;
+    const finish = (previousParentThreadId: string | null) => {
+      if (previousParentThreadId)
+        this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
+      return rpcEnvelope(request, {
+        result: { detached: previousParentThreadId !== null, previousParentThreadId },
+      });
+    };
     try {
       const record = await this.#repository.find(threadId);
       if (record?.subagent) {
@@ -9879,9 +9887,11 @@ export class AppServerHost {
       }
       const delegation = await this.#repository.getDelegationByChild(threadId);
       if (!delegation) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
+        if (!record?.importedParentNativeSessionId) return finish(null);
+        const { parents } = await this.#threadTree.read();
+        if (!Object.hasOwn(parents, threadId)) return finish(null);
+        await this.#repository.updateMetadata(threadId, { importedParentNativeSessionId: null });
+        return finish(parents[threadId] ?? null);
       }
       const lineage = await this.#delegationLineage(delegation.parentHostThreadId);
       if (lineage === "unverified") {
@@ -9890,26 +9900,12 @@ export class AppServerHost {
       if (lineage === "peer") {
         return rpcError(request, -32078, "Remote peer-originated Threads cannot be detached.");
       }
-      if (isSyntheticOrigin(delegation.parentHostThreadId)) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
-      }
+      if (isSyntheticOrigin(delegation.parentHostThreadId)) return finish(null);
       if (delegation.status === "creating") {
         return rpcError(request, -32078, "Delegated Thread is still starting; retry once ready.");
       }
-      if (!(await this.#repository.detachDelegation(delegation.delegationId))) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
-      }
-      this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
-      return rpcEnvelope(request, {
-        result: {
-          detached: true,
-          previousParentThreadId: delegation.parentHostThreadId,
-        },
-      });
+      const detached = await this.#repository.detachDelegation(delegation.delegationId);
+      return finish(detached ? delegation.parentHostThreadId : null);
     } catch (error) {
       this.#diagnose(error);
       return rpcError(request, -32603, errorMessage(error));
@@ -10270,11 +10266,11 @@ export class AppServerHost {
     }
   }
 
-  #matchesRelatedExternalThread(
+  async #matchesRelatedExternalThread(
     parent: StoredThreadRecordV1 | null,
     child: StoredThreadRecordV1,
     target: { parentId: string; kind: "subagent" | "sidechat" },
-  ): boolean {
+  ): Promise<boolean> {
     if (child.ephemeral || target.parentId === child.hostThreadId) return false;
     const visibleParent =
       parent &&
@@ -10290,20 +10286,13 @@ export class AppServerHost {
       (child.state === "ready" && Boolean(child.nativeSessionRef)) ||
       child.turnMappings.length > 0 ||
       (child.state === "creating" && (child.pendingInjectedText?.length ?? 0) > 0);
-    return Boolean(
-      childEligible &&
-      child.subagent?.parentHostThreadId === target.parentId &&
-      visibleParent &&
-      parent.state === "ready" &&
-      parent.harnessId === child.harnessId &&
-      parent.nativeSessionRef &&
-      parent.nativeSessionRef.nativeSessionId === child.nativeSessionRef?.nativeSessionId,
-    );
+    if (!childEligible || !visibleParent) return false;
+    return isCurrentSubagentDescendant(parent, child, (id) => this.#repository.findSummary(id));
   }
 
   /**
    * Constrained read-only Host entry for Web's parent-scoped related-thread viewer.
-   * Verifies external parent/child membership directly against the parent's current Native Session
+   * Verifies external ancestry against the visible root's current Native Session
    * and reads only already-loaded or no-resume cold snapshots — never calling `resolveExternalThread`
    * or `adapter.open({ kind: "resume" })`, and never exposing Side Chat turns with unknown boundaries.
    */
@@ -10317,7 +10306,8 @@ export class AppServerHost {
     try {
       const child = await this.#repository.find(params.childId);
       const parent = child ? await this.#repository.find(params.parentId) : null;
-      const verified = child !== null && this.#matchesRelatedExternalThread(parent, child, params);
+      const verified =
+        child !== null && (await this.#matchesRelatedExternalThread(parent, child, params));
       if (params.mode === "verifyExternalRelation") {
         const result = relatedThreadHostReadResultSchema.parse({
           mode: params.mode,
@@ -10376,7 +10366,7 @@ export class AppServerHost {
       const currentChild = await this.#repository.find(params.childId);
       if (
         !currentChild ||
-        !this.#matchesRelatedExternalThread(currentParent, currentChild, params) ||
+        !(await this.#matchesRelatedExternalThread(currentParent, currentChild, params)) ||
         currentChild.nativeSessionRef?.nativeSessionId !==
           record.nativeSessionRef?.nativeSessionId ||
         currentChild.inheritedTurnCount !== record.inheritedTurnCount ||

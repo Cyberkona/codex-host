@@ -12,6 +12,7 @@ export const THREAD_TREE_ANCESTOR_LIMIT = 64;
 
 export class ChThreadTree {
   private parents: Record<string, string> = {};
+  private importedUnreadIds = new Set<string>();
   private handoffs: Readonly<Record<string, { sourceThreadId: string; createdAtMs: number }>> = {};
   private continuations = new Map<string, string>();
   constructor(
@@ -21,12 +22,14 @@ export class ChThreadTree {
 
   clear(): void {
     this.parents = {};
+    this.importedUnreadIds.clear();
     this.handoffs = {};
     this.continuations.clear();
   }
 
   forget(id: string): void {
     delete this.parents[id];
+    this.importedUnreadIds.delete(id);
     for (const [child, parent] of Object.entries(this.parents)) {
       if (parent === id) delete this.parents[child];
     }
@@ -58,6 +61,7 @@ export class ChThreadTree {
     const tree = clientThreadTreeSchema.parse(raw);
     if (!isCurrent()) return false;
     this.parents = tree.parents;
+    this.importedUnreadIds = new Set(tree.importedUnread);
     this.handoffs = tree.handoffs ?? {};
     this.indexContinuations();
     return true;
@@ -88,6 +92,10 @@ export class ChThreadTree {
 
   parent(id: string): string | null {
     return Object.hasOwn(this.parents, id) ? (this.parents[id] ?? null) : null;
+  }
+
+  importedUnread(id: string): boolean {
+    return this.importedUnreadIds.has(id);
   }
 
   parentEntries(): ReadonlyArray<readonly [string, string]> {

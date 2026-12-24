@@ -14,6 +14,7 @@ import {
 } from "@codexhost/harness-adapter/session-import";
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { z } from "zod";
+import { claudeDesktopSessions, type ClaudeDesktopSession } from "./claude-desktop-sessions.js";
 
 const CLAUDE_SESSION_IMPORT_TITLE_MAX_LENGTH = 120;
 const CLAUDE_INTERNAL_USER_TEXT = /^<(?:local-command-|command-)/u;
@@ -88,6 +89,7 @@ async function sessionFiles(directory: string, signal: AbortSignal): Promise<str
 async function readCandidate(
   file: string,
   signal: AbortSignal,
+  desktop?: ClaudeDesktopSession,
 ): Promise<HarnessSessionImportSource | null> {
   const nativeSessionId = path.basename(file, ".jsonl");
   if (!z.uuid().safeParse(nativeSessionId).success) return null;
@@ -100,6 +102,7 @@ async function readCandidate(
   let generatedTitle: string | null = null;
   let firstPrompt: string | null = null;
   let hasConversation = false;
+  let ownHistory = false;
   try {
     for await (const line of lines) {
       signal.throwIfAborted();
@@ -113,7 +116,11 @@ async function readCandidate(
         continue;
       }
       if (!isRecord(entry)) continue;
-      if (typeof entry.sessionId === "string" && entry.sessionId !== nativeSessionId) return null;
+      if (typeof entry.sessionId === "string" && entry.sessionId !== nativeSessionId) {
+        if (ownHistory || !desktop?.inherited.includes(entry.sessionId)) return null;
+        continue;
+      }
+      if (entry.sessionId === nativeSessionId) ownHistory = true;
       if (entry.isSidechain === true) continue;
       if (typeof entry.cwd === "string" && path.isAbsolute(entry.cwd)) cwd = entry.cwd;
       if (entry.type === "custom-title") {
@@ -131,7 +138,8 @@ async function readCandidate(
     lines.close();
     stream.destroy();
   }
-  if (!hasConversation || !cwd) return null;
+  cwd = desktop?.cwd ?? cwd;
+  if (!hasConversation || !cwd || (desktop && !ownHistory)) return null;
   const after = await stat(file);
   if (!sameFileFingerprint(before, after))
     throw new SessionImportChangedError(CLAUDE_SESSION_CHANGED);
@@ -139,7 +147,7 @@ async function readCandidate(
   if (!(await stat(resolvedCwd)).isDirectory()) return null;
   const candidate = sessionImportCandidate({
     nativeSessionId,
-    title: customTitle ?? generatedTitle ?? firstPrompt,
+    title: desktop?.title ?? customTitle ?? generatedTitle ?? firstPrompt,
     updatedAt: before.mtimeMs,
     cwd: resolvedCwd,
   });
@@ -148,17 +156,31 @@ async function readCandidate(
     nativeSessionId,
     formatVersion: 1,
   });
-  return candidate && nativeRef.success ? { candidate, nativeRef: nativeRef.data } : null;
+  if (!candidate || !nativeRef.success) return null;
+  if (desktop?.importedUnread) candidate.importedUnread = true;
+  if (desktop?.parentNativeSessionId) {
+    candidate.parentNativeSessionId = desktop.parentNativeSessionId;
+    if (desktop.parentTitle) candidate.parentTitle = desktop.parentTitle;
+  }
+  return { candidate, nativeRef: nativeRef.data };
+}
+
+interface CachedCandidate {
+  fingerprint: Stats;
+  desktopKey: string | undefined;
+  source: HarnessSessionImportSource;
 }
 
 /** Cached read-only index over Claude Code's native main-session transcripts. */
 export class ClaudeSessionImportIndex {
   readonly #directory: string;
-  #cache = new Map<string, { fingerprint: Stats; source: HarnessSessionImportSource }>();
+  readonly #environment: NodeJS.ProcessEnv;
+  #cache = new Map<string, CachedCandidate>();
   #listing: Promise<HarnessSessionImportSource[]> | undefined;
 
   constructor(environment: NodeJS.ProcessEnv) {
     this.#directory = claudeProjectsDirectory(environment);
+    this.#environment = environment;
   }
 
   list(signal: AbortSignal): Promise<HarnessSessionImportSource[]> {
@@ -169,27 +191,34 @@ export class ClaudeSessionImportIndex {
   }
 
   async #scan(signal: AbortSignal): Promise<HarnessSessionImportSource[]> {
-    const next = new Map<string, { fingerprint: Stats; source: HarnessSessionImportSource }>();
+    const next = new Map<string, CachedCandidate>();
     const identities = new Set<string>();
     const ambiguous = new Set<string>();
     const sources: HarnessSessionImportSource[] = [];
-    for (const file of await sessionFiles(this.#directory, signal)) {
+    const files = await sessionFiles(this.#directory, signal);
+    const desktop = await claudeDesktopSessions(this.#environment, files, signal);
+    for (const file of files) {
       signal.throwIfAborted();
       // Resolve uses filenames to reject ambiguous identities, even if one copy is invalid.
       // Keep listing consistent with that check without blocking unrelated Sessions.
       const nativeSessionId = path.basename(file, ".jsonl");
       if (identities.has(nativeSessionId)) ambiguous.add(nativeSessionId);
       identities.add(nativeSessionId);
+      const row = desktop.get(nativeSessionId);
+      if (row === null) continue;
+      const desktopKey = JSON.stringify(row);
       try {
         const fingerprint = await stat(file);
         const cached = this.#cache.get(file);
         const source =
-          cached && sameFileFingerprint(cached.fingerprint, fingerprint)
+          cached &&
+          cached.desktopKey === desktopKey &&
+          sameFileFingerprint(cached.fingerprint, fingerprint)
             ? cached.source
-            : await readCandidate(file, signal);
+            : await readCandidate(file, signal, row);
         if (!source) continue;
         if (!(await stat(source.candidate.cwd)).isDirectory()) continue;
-        next.set(file, { fingerprint, source });
+        next.set(file, { fingerprint, source, desktopKey });
         sources.push(source);
       } catch (error) {
         // A native client may append or remove one Session while the rest remain importable.
@@ -211,7 +240,8 @@ export class ClaudeSessionImportIndex {
   ): Promise<HarnessSessionImportSource | null> {
     if (!z.uuid().safeParse(nativeSessionId).success) return null;
     let selected: string | undefined;
-    for (const file of await sessionFiles(this.#directory, signal)) {
+    const files = await sessionFiles(this.#directory, signal);
+    for (const file of files) {
       signal.throwIfAborted();
       if (path.basename(file, ".jsonl") !== nativeSessionId) continue;
       if (selected) throw new Error("Claude Code Session identity is ambiguous across files");
@@ -221,7 +251,10 @@ export class ClaudeSessionImportIndex {
     try {
       // Re-read the chosen Transcript at the mapping boundary; cached browser metadata is not
       // trusted as a resumable identity.
-      const source = await readCandidate(selected, signal);
+      const desktop = await claudeDesktopSessions(this.#environment, files, signal);
+      const row = desktop.get(nativeSessionId);
+      if (row === null) return null;
+      const source = await readCandidate(selected, signal, row);
       return source?.candidate.nativeSessionId === nativeSessionId ? source : null;
     } catch (error) {
       if (isMissingFileError(error)) return null;

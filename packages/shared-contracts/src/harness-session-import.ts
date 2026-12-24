@@ -24,6 +24,11 @@ export const harnessSessionImportIdSchema = nonBlankTextSchema.max(
 export const harnessSessionImportCandidateSchema = z
   .object({
     nativeSessionId: harnessSessionImportIdSchema,
+    // A full native conversation with its own identity, distinct from a tool invocation.
+    parentNativeSessionId: harnessSessionImportIdSchema.optional(),
+    // Snapshot only. Subsequent reads are tracked by the Host UI.
+    importedUnread: z.boolean().optional(),
+    parentTitle: nonBlankTextSchema.max(HARNESS_SESSION_IMPORT_TITLE_MAX_LENGTH).optional(),
     title: nonBlankTextSchema.max(HARNESS_SESSION_IMPORT_TITLE_MAX_LENGTH).nullable(),
     updatedAt: z.number().int().nonnegative().max(HARNESS_SESSION_IMPORT_UPDATED_AT_MAX),
     cwd: nonBlankTextSchema.max(HARNESS_SESSION_IMPORT_CWD_MAX_LENGTH),

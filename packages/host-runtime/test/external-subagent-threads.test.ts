@@ -22,6 +22,7 @@ import { ExternalThreadLifecycle } from "../src/external-thread-lifecycle.js";
 import { listExternalThreadMetadata } from "../src/external-thread-list.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
+import { HarnessSessionImporter } from "../src/harness-session-import.js";
 
 const directories: string[] = [];
 const harnessId = harnessIdSchema.parse("antigravity");
@@ -120,6 +121,88 @@ afterEach(async () => {
 });
 
 describe("External native child identity", () => {
+  it("recovers nested links on reopening an imported parent before any child is opened", async () => {
+    const { repository, store, directory } = await fixture();
+    const nativeRef = replacementRef;
+    const candidate = {
+      nativeSessionId: nativeRef.nativeSessionId,
+      cwd: directory,
+      title: "Imported",
+      updatedAt: 1,
+      running: null,
+    };
+    const edge = (parentNativeSubagentId: string, nativeSubagentId: string) => ({
+      parentNativeSubagentId,
+      nativeSubagentId,
+      description: nativeSubagentId,
+    });
+    const snapshot: HostThreadSnapshot = {
+      turns: [turn(nativeRef, "first", ["child"])],
+      nestedSubagents: [
+        edge("grandchild", "leaf"),
+        edge("child", "grandchild"),
+        edge("child", "grandchild"),
+        edge("leaf", "child"),
+        edge("unknown", "orphan"),
+        edge("child", "conflict"),
+        edge("grandchild", "conflict"),
+      ],
+    };
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessId), {
+      sessionImport: {
+        listCandidates: async () => ({ ok: true as const, value: [candidate] }),
+        resolveCandidate: async () => ({ ok: true as const, value: { candidate, nativeRef } }),
+      },
+      readSnapshot: async () => ({ ok: true as const, value: snapshot }),
+      subagents: {
+        supportsAvailableOnly: true as const,
+        readSnapshot: async () => ({
+          ok: true as const,
+          value: { turns: [turn(nativeRef, "nested", ["grandchild"])] },
+        }),
+      },
+    });
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([[harnessId, adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+    try {
+      const importer = new HarnessSessionImporter({ harnessId, adapter, repository });
+      const imported = await importer.import(nativeRef.nativeSessionId);
+      if (!imported.ok) throw new Error(imported.error.message);
+      // The original import already mapped the Turn, but knew nothing about its children.
+      await repository.alignSnapshot((await repository.find(imported.threadId))!, {
+        turns: [turn(nativeRef, "first")],
+      });
+      expect((await runtime.readCold(imported.threadId)).kind).toBe("cold");
+      const children = await store.listSubagentThreads();
+      expect(children).toHaveLength(3);
+      const [child] = await store.listSubagentThreads(imported.threadId);
+      const [grandchild] = await store.listSubagentThreads(child!.hostThreadId);
+      expect(grandchild?.subagent?.nativeSubagentId).toBe("grandchild");
+      const nested = await runtime.readCold(child!.hostThreadId, { readOnlyProjection: true });
+      expect(nested).toMatchObject({
+        kind: "cold",
+        turns: [
+          {
+            items: [
+              { type: "userMessage" },
+              { type: "collabAgentToolCall", receiverThreadIds: [grandchild!.hostThreadId] },
+            ],
+          },
+        ],
+      });
+      await runtime.readCold(imported.threadId);
+      expect(await store.listSubagentThreads()).toEqual(children);
+      expect(adapter.sessions).toHaveLength(0);
+    } finally {
+      await adapter.close();
+      await repository.close();
+    }
+  });
+
   it.each(["unopened", "legacy prefix", "running", "unproven adapter"] as const)(
     "pages a %s subagent without opening it or persisting identities",
     async (state) => {

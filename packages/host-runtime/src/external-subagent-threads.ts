@@ -23,6 +23,33 @@ const GENERIC_SUBAGENT_TOOL_TITLES = new Set([
   "run swarm",
 ]);
 
+/** Every link to the visible root must still belong to its current Native Session. */
+export async function isCurrentSubagentDescendant(
+  root: StoredThreadSummaryV1,
+  child: StoredThreadSummaryV1,
+  find: (id: string) => Promise<StoredThreadSummaryV1 | null>,
+): Promise<boolean> {
+  const session = root.nativeSessionRef;
+  if (root.state !== "ready" || !session) return false;
+  const seen = new Set<string>();
+  let current: StoredThreadSummaryV1 | null = child;
+  while (current?.subagent) {
+    if (
+      current.ephemeral ||
+      current.attachedToThreadId ||
+      current.harnessId !== root.harnessId ||
+      current.nativeSessionRef?.nativeSessionId !== session.nativeSessionId ||
+      seen.has(current.hostThreadId)
+    )
+      return false;
+    if (current.subagent.parentHostThreadId === root.hostThreadId) return true;
+    seen.add(current.hostThreadId);
+    current = await find(current.subagent.parentHostThreadId);
+    if (current?.state !== "ready" || current.archived) return false;
+  }
+  return false;
+}
+
 function isGenericSubagentToolTitle(title: string | null | undefined): boolean {
   if (typeof title !== "string") return true;
   const trimmed = title.trim();
@@ -63,7 +90,9 @@ function subagentMaterializer(
     | undefined;
   const legacyRecords = () =>
     (legacy ??= (
-      store.listSubagentThreads ? store.listSubagentThreads() : store.listThreadSummaries()
+      store.listSubagentThreads
+        ? store.listSubagentThreads(previousRef ? undefined : parent.hostThreadId)
+        : store.listThreadSummaries()
     ).then((records) => {
       const byRequest = new Map<string, StoredThreadSummaryV1>();
       const children = new Map<string, StoredThreadSummaryV1[]>();
@@ -123,7 +152,9 @@ function subagentMaterializer(
     return rebound;
   };
 
-  return async (child: HostSubagentState): Promise<StoredThreadRecordV1 | null> => {
+  return async (
+    child: Pick<HostSubagentState, "nativeSubagentId" | "description" | "role">,
+  ): Promise<StoredThreadRecordV1 | null> => {
     if (!child.nativeSubagentId || !parent.nativeSessionRef || parent.state !== "ready")
       return null;
     const nativeRef = parent.nativeSessionRef;
@@ -252,18 +283,51 @@ export async function projectExternalTurn(
   );
 }
 
-export function projectExternalSnapshot(
+export async function projectExternalSnapshot(
   store: ExternalThreadStore,
   record: StoredThreadRecordV1,
   snapshot: HostThreadSnapshot,
   previousParent?: StoredThreadRecordV1,
   onChanged?: (record: StoredThreadRecordV1) => void,
 ): Promise<{ turns: JsonObject[]; historicalPlans: ReadonlyMap<string, TodoPlan> }> {
-  return projectSnapshotTurns(
-    record,
-    snapshot,
-    subagentMaterializer(store, record, previousParent, onChanged),
-  );
+  const materialize = subagentMaterializer(store, record, previousParent, onChanged);
+  const links = snapshot.nestedSubagents;
+  if (record.subagent || !links?.length) return projectSnapshotTurns(record, snapshot, materialize);
+
+  // The viewer must never create records. Anchor descendants to children actually
+  // projected from this root's turns before the viewer requests their bodies.
+  const reached = new Map<string, StoredThreadRecordV1>();
+  const projection = await projectSnapshotTurns(record, snapshot, async (child) => {
+    const stored = await materialize(child);
+    if (stored && child.nativeSubagentId) reached.set(child.nativeSubagentId, stored);
+    return stored;
+  });
+  const parents = new Map<string, string | null>();
+  const children = new Map<string, typeof links>();
+  for (const link of links) {
+    const { nativeSubagentId: id, parentNativeSubagentId: owner } = link;
+    if (parents.has(id)) {
+      if (parents.get(id) !== owner) parents.set(id, null);
+      continue;
+    }
+    parents.set(id, owner);
+    const siblings = children.get(owner) ?? [];
+    siblings.push(link);
+    children.set(owner, siblings);
+  }
+  // Map iteration visits newly inserted records, including out-of-order descendants.
+  for (const [owner, parent] of reached) {
+    const siblings = children.get(owner);
+    if (!siblings) continue;
+    const attach = subagentMaterializer(store, parent, undefined, onChanged);
+    for (const link of siblings) {
+      const id = link.nativeSubagentId;
+      if (reached.has(id) || parents.get(id) !== owner) continue;
+      const stored = await attach(link);
+      if (stored) reached.set(id, stored);
+    }
+  }
+  return projection;
 }
 
 /** Render existing child identities only. A native child may never be created or rebound by the viewer. */

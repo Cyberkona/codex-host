@@ -776,6 +776,31 @@ describe("Related Threads Host Read-Only RPC", () => {
         verified: false,
         reason: "relation-mismatch",
       });
+      for (const [owner, expected] of [
+        [childIds[0]!, true],
+        [rolledBackId, false],
+      ] as const) {
+        const id = hostThreadIdSchema.parse(`nested-${owner}`);
+        await store.createProvisional({
+          hostThreadId: id,
+          createRequestId: id,
+          harnessId: parentRecord!.harnessId,
+          cwd: dir,
+          title: "Nested",
+          transportModelId: parentRecord!.transportModelId,
+          ephemeral: false,
+          historyMode: "paginated",
+          subagent: { parentHostThreadId: hostThreadIdSchema.parse(owner), nativeSubagentId: id },
+        });
+        await store.commitReady({ hostThreadId: id, nativeSessionRef: parentRef });
+        const reply = await call(fixture, expected ? 33 : 34, RELATED_THREADS_HOST_READ_METHOD, {
+          mode: "verifyExternalRelation",
+          parentId,
+          childId: id,
+          kind: "subagent",
+        });
+        expect(reply.result).toMatchObject({ verified: expected });
+      }
     } finally {
       await closeFixture(fixture);
       rmSync(dir, { recursive: true, force: true });

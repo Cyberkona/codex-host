@@ -1240,6 +1240,42 @@ it("blocks official guardian/review/compact, orphan subagents, and hidden/archiv
   assert.equal(delegatedLookup.ok, true);
 });
 
+it("opens verified external descendants through the visible root without promoting hidden parents", async (t) => {
+  const mock = createMockHost({
+    onHostRead: ({ mode, parentId, childId }) => {
+      if (parentId !== "root" || childId !== "nested") return;
+      return mode === "verifyExternalRelation"
+        ? { mode, owner: "external", verified: true }
+        : { mode, owner: "external", bodyAvailable: true, data: [], nextCursor: null };
+    },
+  });
+  const external = { owner: "external" as const, archived: false };
+  mock.add("root", tmpdir(), external);
+  const child = { ...external, threadSource: "subAgentThreadSpawn" };
+  mock.add("worker", tmpdir(), { ...child, parentThreadId: "root" });
+  mock.add("nested", tmpdir(), { ...child, parentThreadId: "worker" });
+  mock.add("stale", tmpdir(), { ...child, parentThreadId: "old-worker" });
+  const service = new RelatedThreadsService({ host: mock.host });
+  t.after(() => service.close());
+  const target = { hostId: "local", kind: "subagent", parentId: "root" };
+  const page = await service.handleList(target);
+  assert.equal(
+    mock.requests.find(({ method }) => method === "thread/list")?.params.ancestorThreadId,
+    "root",
+  );
+  assert.deepEqual(
+    page.items.map((item) => item.childId),
+    ["worker", "nested"],
+  );
+  assert.equal(page.items[1]?.parentSubagentId, "worker");
+  const read = await service.handleRead({ ...target, childId: "nested" });
+  assert.ok("summary" in read && read.summary.parentSubagentId === "worker");
+  await assert.rejects(service.handleRead({ ...target, parentId: "worker", childId: "nested" }), {
+    code: "related-thread/parent-unavailable",
+  });
+  await assert.rejects(service.handleRead({ ...target, childId: "stale" }));
+});
+
 it("shows only verified summaries for older Hosts and keeps external history on the scoped route", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-related-compat-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

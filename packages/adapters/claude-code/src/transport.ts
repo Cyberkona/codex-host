@@ -1,6 +1,7 @@
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import type { ClaudePromptCacheTtlSeconds } from "./claude-prompt-cache.js";
+import type { ClaudeSubagentFiles } from "./claude-subagent-history.js";
 import type { ClaudeUsageRecord } from "./claude-usage.js";
 import type {
   HarnessAccountSnapshot,
@@ -432,6 +433,7 @@ export interface ClaudeAdapterDependencies {
   inspectInstallation(): void;
   /** Null means the native transcript is absent, not a successfully read empty history. */
   readSessionMessages(input: { cwd: string; sessionId: string }): Promise<unknown[] | null>;
+  readSubagentFiles?(input: { cwd: string; sessionId: string }): Promise<ClaudeSubagentFiles>;
   readSubagentMessages(input: {
     cwd: string;
     sessionId: string;

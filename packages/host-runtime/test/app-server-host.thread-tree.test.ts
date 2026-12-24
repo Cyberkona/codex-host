@@ -780,6 +780,44 @@ it("invalidates ThreadPins and ThreadTreeWatch cached structure on official reco
   });
 });
 
+it("detaches an imported conversation without changing its activity or descendants", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  nativePins();
+  const repository = new ExternalThreadRepository(fixture.mappingStore);
+  const harnessId = harnessIdSchema.parse("pi");
+  const add = async (id: string, parent?: string) => {
+    const hostThreadId = hostThreadIdSchema.parse(id);
+    await repository.createProvisional({
+      hostThreadId,
+      createRequestId: id,
+      harnessId,
+      cwd: "/synthetic",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "paginated",
+      ...(parent ? { importedParentNativeSessionId: parent } : {}),
+    });
+    return repository.commitNative(
+      hostThreadId,
+      { harnessId, nativeSessionId: id, formatVersion: 1 },
+      [],
+    );
+  };
+  await add("parent");
+  const child = await add("child", "parent");
+  await add("grandchild", "child");
+  const read = () => fixture.host.handleClientRequest("codexhost/thread/tree/read", {});
+  const detach = () =>
+    fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId: "child" });
+  expect(await read()).toEqual({ result: { parents: { child: "parent", grandchild: "child" } } });
+  expect(await detach()).toEqual({ result: { detached: true, previousParentThreadId: "parent" } });
+  expect(await read()).toEqual({ result: { parents: { grandchild: "child" } } });
+  expect(await detach()).toEqual({ result: { detached: false, previousParentThreadId: null } });
+  expect((await repository.find("child"))?.updatedAt).toBe(child.updatedAt);
+});
+
 it("detaches a delegated child to top level while keeping its subtree, pushing live snapshots, and protecting peer/subagent boundaries", async () => {
   let api: DelegationControlRegistration | undefined;
   const fixture = createFixture({

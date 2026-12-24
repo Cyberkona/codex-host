@@ -12,7 +12,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
-import { notifySubscribers } from "@deepseek-ai/dsh-client-store";
+import { notifySubscribers, scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import { WeakMapWithValues } from "@deepseek-ai/dsh-util-values";
 import { standardHookPropName } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -245,7 +245,17 @@ interface RuntimeSessionSourceDescriptor {
 type RuntimePendingDomain = PendingInteractionDomain<SessionPendingInteractionBase>;
 
 /** Whether a completion reminder came from a background run or an explicit mark. */
-type CompletionUnreadKind = "automatic" | "manual";
+type CompletionUnreadKind = "automatic" | "manual" | "imported";
+
+declare module "@deepseek-ai/dsh-session-projection/types" {
+  interface SessionProjectionMap {
+    importedUnread?: boolean;
+  }
+}
+
+function importReadKey(id: SessionId): string {
+  return scopeRelayV2StorageKey(`codexhost.import.read.v1.${id}`);
+}
 
 interface MaterializedBinding {
   readonly owner: SessionBinding;
@@ -283,6 +293,7 @@ export class UiSession extends Service {
   private pendingSnapshot: ReadonlyMap<SessionId, SessionPendingInteractionBase> = new Map();
   private readonly running = new Map<SessionId, boolean>();
   private readonly completionUnread = new Map<SessionId, CompletionUnreadKind>();
+  private readonly importedHints = new Set<SessionId>();
   private readonly mainViewCoverages = new Set<() => boolean>();
   private readonly completionsReadListeners = new Set<(sessionIds: readonly SessionId[]) => void>();
   private readonly mainSessionVisibleListeners = new Set<
@@ -435,7 +446,8 @@ export class UiSession extends Service {
       this.isMainViewed(sessionId) ||
       (this.running.get(sessionId) ?? session.running) ||
       this.pendingSnapshot.has(sessionId) ||
-      this.completionUnread.get(sessionId) === "manual"
+      this.completionUnread.get(sessionId) === "manual" ||
+      this.completionUnread.get(sessionId) === "imported"
     )
       return;
     const wasUnread = this.completionUnread.has(sessionId);
@@ -451,7 +463,7 @@ export class UiSession extends Service {
     const acknowledged = [...sessionIds];
     let changed = false;
     for (const sessionId of acknowledged) {
-      if (this.completionUnread.delete(sessionId)) changed = true;
+      if (this.acknowledgeCompletion(sessionId)) changed = true;
     }
     if (changed) this.publishStatus();
     if (acknowledged.length > 0) {
@@ -569,7 +581,7 @@ export class UiSession extends Service {
     const nextId = this.findMainSessionId();
     const covered = this.isMainViewCovered();
     this.watchMainRetention(nextId);
-    if (nextId !== undefined && !covered && this.completionUnread.delete(nextId)) {
+    if (nextId !== undefined && !covered && this.acknowledgeCompletion(nextId)) {
       this.publishStatus();
     }
     const owner = nextId === undefined ? undefined : this.sessions.binding(nextId);
@@ -650,9 +662,9 @@ export class UiSession extends Service {
     const beforeBaseline = list.phase === "pending";
     this.running.set(sessionId, running);
     if (this.isMainViewed(sessionId)) {
-      this.completionUnread.delete(sessionId);
+      this.acknowledgeCompletion(sessionId);
     } else if (running) {
-      if (previous !== true) this.completionUnread.delete(sessionId);
+      if (previous !== true) this.acknowledgeCompletion(sessionId);
     } else if (
       list.byId[sessionId]?.agentAvailable !== false &&
       (previous === true || (previous === undefined && beforeBaseline))
@@ -660,6 +672,33 @@ export class UiSession extends Service {
       if (!this.completionUnread.has(sessionId)) this.completionUnread.set(sessionId, "automatic");
     }
     this.publishStatus();
+  }
+
+  // Apply the import snapshot only once per catalog entry. Viewing the parent
+  // does not acknowledge an independently imported child.
+  private restoreImportedUnread(id: SessionId, running: boolean): void {
+    if (this.importedHints.has(id)) return;
+    this.importedHints.add(id);
+    try {
+      if (localStorage.getItem(importReadKey(id)) === "1") return;
+    } catch {
+      // Storage can be disabled. In-memory acknowledgements still work.
+    }
+    if (!this.completionUnread.has(id)) this.completionUnread.set(id, "imported");
+    if (running || this.isMainViewed(id)) this.acknowledgeCompletion(id);
+  }
+
+  private acknowledgeCompletion(id: SessionId): boolean {
+    const imported = this.completionUnread.get(id) === "imported";
+    if (!this.completionUnread.delete(id)) return false;
+    if (imported) {
+      try {
+        localStorage.setItem(importReadKey(id), "1");
+      } catch {
+        // The in-memory state remains authoritative for this page.
+      }
+    }
+    return true;
   }
 
   private reconcileStatus(): void {
@@ -671,14 +710,16 @@ export class UiSession extends Service {
       const previous = this.running.get(id);
       if (previous === undefined) this.running.set(id, row.running);
       else if (previous !== row.running) this.observeRunning(id, row.running);
+      if (row.projectionValues?.importedUnread) this.restoreImportedUnread(id, row.running);
     }
     for (const id of [...this.completionUnread.keys()]) {
-      if (this.isMainViewed(id)) this.completionUnread.delete(id);
+      if (this.isMainViewed(id)) this.acknowledgeCompletion(id);
     }
     if (list.phase === "ready") {
       for (const id of this.running.keys()) {
         if (present.has(id)) continue;
         this.running.delete(id);
+        this.importedHints.delete(id);
         this.completionUnread.delete(id);
       }
     }
@@ -722,7 +763,7 @@ export class UiSession extends Service {
     let changed = false;
     for (const id of [...this.completionUnread.keys()]) {
       if (this.isMain(id)) {
-        this.completionUnread.delete(id);
+        this.acknowledgeCompletion(id);
         changed = true;
       }
     }
@@ -740,7 +781,7 @@ export class UiSession extends Service {
     const next = new Map<SessionId, SessionStatus>();
     for (const id of ids) {
       if (this.completionUnread.has(id) && this.isMainViewed(id)) {
-        this.completionUnread.delete(id);
+        this.acknowledgeCompletion(id);
       }
       next.set(id, {
         running: this.running.get(id),

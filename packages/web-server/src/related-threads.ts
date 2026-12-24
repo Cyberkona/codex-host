@@ -1,5 +1,5 @@
 /**
- * Parent-scoped Web Facade for direct native/external subagents and persistent
+ * Parent-scoped Web Facade for direct native subagents, external subagent trees and persistent
  * attached Desktop Side Chats. Viewing hidden related Threads in the right sidebar
  * never mutates `ChSessions.rows` or triggers `thread/resume` or a Harness resume.
  * Side Chat actions verify the direct attachment before writing. For external
@@ -655,7 +655,7 @@ export class RelatedThreadsService {
         this.imageTokensById.get(id) === entry;
       const verifyImageRelation = async () => {
         try {
-          await this.verifyDirectRelation(entry.parentId, entry.childId, entry.kind);
+          await this.verifyRelation(entry.parentId, entry.childId, entry.kind);
           return true;
         } catch {
           if (this.imageTokensById.get(id) === entry) this.imageTokensById.delete(id);
@@ -911,7 +911,7 @@ export class RelatedThreadsService {
   }
 
   /**
-   * Verify external child membership via Host's O(1) direct Native Session check (handles >150
+   * Verify external membership via Host's Native Session ancestry check (handles >150
    * children and rejects rolled-back children). Falls back to bounded parent `thread/list` only
    * when talking to a legacy Host/mock that does not implement `hostRead`.
    */
@@ -945,17 +945,21 @@ export class RelatedThreadsService {
     );
   }
 
-  /** Directory and legacy membership checks must request the same parent/kind scope. */
+  /** Legacy fallback verifies direct membership only. External roots can also list descendants. */
   private listRelatedPage(
     parentId: string,
     kind: RelatedThreadKind,
     archived: boolean,
     limit: number,
     cursor?: string | null,
+    descendants = false,
   ): Promise<ThreadListPageResponse> {
     return this.host.request("thread/list", {
       ...(kind === "subagent"
-        ? { parentThreadId: parentId, sourceKinds: ["subAgentThreadSpawn"] }
+        ? {
+            [descendants ? "ancestorThreadId" : "parentThreadId"]: parentId,
+            sourceKinds: ["subAgentThreadSpawn"],
+          }
         : { attachedToThreadId: parentId }),
       archived,
       limit,
@@ -1015,6 +1019,9 @@ export class RelatedThreadsService {
       hostId: LOCAL_HOST_ID,
       parentId,
       childId: thread.id,
+      ...(kind === "subagent" && thread.parentThreadId && thread.parentThreadId !== parentId
+        ? { parentSubagentId: thread.parentThreadId }
+        : {}),
       kind,
       title,
       harnessId,
@@ -1033,7 +1040,7 @@ export class RelatedThreadsService {
     };
   }
 
-  private async verifyDirectRelation(
+  private async verifyRelation(
     parentId: string,
     childId: string,
     kind: RelatedThreadKind,
@@ -1045,7 +1052,7 @@ export class RelatedThreadsService {
       );
     }
     // 1. Verify visible parent exists and is openable in the main view.
-    await this.verifyVisibleParent(parentId);
+    const { owner: rootOwner } = await this.verifyVisibleParent(parentId);
 
     // 2. Confirm child ownership & read child metadata.
     const childOwner = await this.readOwner(childId);
@@ -1079,7 +1086,11 @@ export class RelatedThreadsService {
           : "Target Thread is an attached Side Chat, not a subagent.",
       );
     }
-    if (classification.parentId !== parentId) {
+    // Only the Host can verify a nested external chain. Keep side chats and native children direct.
+    if (
+      classification.parentId !== parentId &&
+      !(kind === "subagent" && rootOwner.owner === "external" && childOwner.owner === "external")
+    ) {
       throw new RpcError(
         "related-thread/relation-mismatch",
         "Target Thread does not belong directly to the requested parent.",
@@ -1116,6 +1127,7 @@ export class RelatedThreadsService {
     rawCursor: string | undefined;
     requestEpoch: string | null;
     seenIds: Set<string>;
+    descendants: boolean;
   }): Promise<{ items: RelatedThreadSummary[]; nextRawCursor: string | null }> {
     const page = await this.listRelatedPage(
       input.parentId,
@@ -1123,6 +1135,7 @@ export class RelatedThreadsService {
       input.archived,
       input.limit,
       input.rawCursor,
+      input.descendants,
     );
     this.assertEpochUnchanged(input.requestEpoch, "listing related Threads");
 
@@ -1131,13 +1144,19 @@ export class RelatedThreadsService {
       if (!row || typeof row.id !== "string" || !row.id || row.id === input.parentId) continue;
       if (input.seenIds.has(row.id)) continue;
       const classification = classifyThreadVisibility(row);
+      if (classification.visibility !== "viewable" || classification.kind !== input.kind) continue;
       if (
-        classification.visibility !== "viewable" ||
-        classification.kind !== input.kind ||
-        classification.parentId !== input.parentId
-      ) {
+        classification.parentId !== input.parentId &&
+        (!input.descendants ||
+          row.modelProvider !== "codexhost" ||
+          !(await this.verifyExternalRelationWithHost(
+            input.parentId,
+            row.id,
+            input.kind,
+            row.archived,
+          )))
+      )
         continue;
-      }
       input.seenIds.add(row.id);
       candidates.push(row);
     }
@@ -1195,10 +1214,21 @@ export class RelatedThreadsService {
     };
     const decodedCursor = decodeBoundCursor(parsed.data.cursor, scope);
 
-    await this.verifyVisibleParent(parentId);
+    const { owner: rootOwner } = await this.verifyVisibleParent(parentId);
     this.assertEpochUnchanged(requestEpoch, "verifying parent visibility");
 
     const seenIds = new Set<string>();
+    const page = (archived: boolean, limit: number, rawCursor?: string) =>
+      this.listRelatedPartitionPage({
+        parentId,
+        kind,
+        requestEpoch,
+        seenIds,
+        archived,
+        limit,
+        rawCursor,
+        descendants: kind === "subagent" && rootOwner.owner === "external",
+      });
     const encodeListCursor = (rawCursor: string, phase?: "active" | "archived"): string =>
       encodeBoundCursor({
         v: 1,
@@ -1209,15 +1239,7 @@ export class RelatedThreadsService {
       });
 
     if (!includeArchived) {
-      const active = await this.listRelatedPartitionPage({
-        parentId,
-        kind,
-        archived: false,
-        limit,
-        rawCursor: decodedCursor?.rawCursor,
-        requestEpoch,
-        seenIds,
-      });
+      const active = await page(false, limit, decodedCursor?.rawCursor);
       return {
         hostId,
         parentId,
@@ -1235,15 +1257,7 @@ export class RelatedThreadsService {
         decodedCursor?.rawCursor === ARCHIVED_PHASE_START_CURSOR
           ? undefined
           : decodedCursor?.rawCursor;
-      const archived = await this.listRelatedPartitionPage({
-        parentId,
-        kind,
-        archived: true,
-        limit,
-        rawCursor,
-        requestEpoch,
-        seenIds,
-      });
+      const archived = await page(true, limit, rawCursor);
       return {
         hostId,
         parentId,
@@ -1256,15 +1270,7 @@ export class RelatedThreadsService {
       };
     }
 
-    const active = await this.listRelatedPartitionPage({
-      parentId,
-      kind,
-      archived: false,
-      limit,
-      rawCursor: decodedCursor?.rawCursor,
-      requestEpoch,
-      seenIds,
-    });
+    const active = await page(false, limit, decodedCursor?.rawCursor);
     if (active.nextRawCursor) {
       return {
         hostId,
@@ -1278,15 +1284,7 @@ export class RelatedThreadsService {
 
     const remaining = limit - active.items.length;
     if (remaining > 0) {
-      const archived = await this.listRelatedPartitionPage({
-        parentId,
-        kind,
-        archived: true,
-        limit: remaining,
-        rawCursor: undefined,
-        requestEpoch,
-        seenIds,
-      });
+      const archived = await page(true, remaining);
       return {
         hostId,
         parentId,
@@ -1301,15 +1299,7 @@ export class RelatedThreadsService {
 
     // Active partition filled this page exactly; probe archived partition with limit=1 so we only
     // advertise a follow-up cursor when archived children actually exist.
-    const archivedProbe = await this.listRelatedPartitionPage({
-      parentId,
-      kind,
-      archived: true,
-      limit: 1,
-      rawCursor: undefined,
-      requestEpoch,
-      seenIds: new Set(seenIds),
-    });
+    const archivedProbe = await page(true, 1);
     return {
       hostId,
       parentId,
@@ -1341,7 +1331,7 @@ export class RelatedThreadsService {
       return { hidden: true, viewable: false, reason: classification.reason };
     }
     try {
-      const verified = await this.verifyDirectRelation(
+      const verified = await this.verifyRelation(
         classification.parentId,
         childId,
         classification.kind,
@@ -1400,7 +1390,7 @@ export class RelatedThreadsService {
     const scope = { scope: "read" as const, hostId, epoch: requestEpoch, parentId, kind, childId };
     const decodedCursor = decodeBoundCursor(parsed.data.cursor, scope);
 
-    const { thread, owner, harnessId } = await this.verifyDirectRelation(parentId, childId, kind);
+    const { thread, owner, harnessId } = await this.verifyRelation(parentId, childId, kind);
     const history = await readSafeRelatedHistoryPage({
       host: this.host,
       thread,
@@ -1471,7 +1461,7 @@ export class RelatedThreadsService {
     const childId = this.resolveAlias(parsed.data.childId);
 
     const requestEpoch = this.epoch;
-    const { thread, owner } = await this.verifyDirectRelation(parentId, childId, kind);
+    const { thread, owner } = await this.verifyRelation(parentId, childId, kind);
     const diffs = await readSafeRelatedTurnDiffs({
       host: this.host,
       thread,
@@ -1518,7 +1508,7 @@ export class RelatedThreadsService {
     });
     this.assertEpochUnchanged(requestEpoch, "creating Side Chat");
 
-    const verified = await this.verifyDirectRelation(parentId, created.childId, "sidechat");
+    const verified = await this.verifyRelation(parentId, created.childId, "sidechat");
     const summary = await this.buildSummary(
       parentId,
       "sidechat",
@@ -1586,7 +1576,7 @@ export class RelatedThreadsService {
     const parentId = this.resolveAlias(target.parentId);
     const childId = this.resolveAlias(target.childId);
     const requestEpoch = this.epoch;
-    const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
+    const verified = await this.verifyRelation(parentId, childId, "sidechat");
     this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
     return { hostId: target.hostId, parentId, childId, verified };
   }
@@ -1644,7 +1634,7 @@ export class RelatedThreadsService {
     }
 
     try {
-      await this.verifyDirectRelation(parentId, childId, kind);
+      await this.verifyRelation(parentId, childId, kind);
     } catch (error) {
       const rpc =
         error instanceof RpcError

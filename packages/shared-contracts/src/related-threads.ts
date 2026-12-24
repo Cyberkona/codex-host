@@ -55,6 +55,8 @@ export type RelatedThreadTarget = z.infer<typeof relatedThreadTargetSchema>;
 export const relatedThreadSummarySchema = z.object({
   hostId: z.string().min(1),
   parentId: z.string().min(1),
+  /** Direct parent of a nested external subagent. parentId remains its visible root. */
+  parentSubagentId: z.string().min(1).optional(),
   childId: z.string().min(1),
   kind: relatedThreadKindSchema,
   title: z.string(),

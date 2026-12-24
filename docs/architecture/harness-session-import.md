@@ -13,6 +13,14 @@
 - 远程导入复用目标 Host 的公共导入 RPC，由其 Adapter 读取原生存储，不把 Transcript 复制到本机。远端需支持相应 RPC 和原生导入能力；既有 Harness 运行时限制保持不变。macOS 托管远程的 Claude Code、Cursor CLI、CodeBuddy 和 WorkBuddy 通过 Aqua Broker 转发导入能力，需同时更新远程 Host 与 Broker。
 - **Antigravity 未接入**：其 CLI 不向 headless 客户端提供已持久化的 Assistant 历史，codexhost 展示的历史来自按 Host Thread 保存的插件侧记录。导入的原生 Conversation 打开后没有可展示的历史，不满足“打开后恢复历史”的前提。
 
+## Claude Code 工作区导入
+
+在导入页选择 Claude Code → **按工作区导入**，可搜索并选择一个工作目录。页面会分页读取当前 Host 的所有可导入候选，按完整 `cwd` 分组并显示数量。分组不受单条会话搜索框或当前页影响，不包含子目录，也不会把子智能体作为独立主会话。Host 过滤已登记的会话，页面跳过已知在运行的会话。Claude Code 无法可靠识别外部运行状态，导入前应先在原生客户端关闭这些会话。
+
+工作区中有可识别的子会话时，可继续选择一个主会话，预览本次要导入的标题。主会话已导入时，只需导入列表中剩余的子会话。主会话和子会话可按任意顺序登记，二者都就绪后，左侧会话树显示对应关系。点击子会话可独立打开历史和继续对话。置顶子会话时，Host 按原生规则将其单独显示。
+
+确认后，页面按顺序逐条调用现有单会话导入接口，保留成功的映射，不逐条打开会话。单条失败时继续其余导入，结束后显示数量和失败列表。关闭对话框会停止提交后续会话，已提交的请求仍可能完成。再次打开时，可对剩余候选重试。
+
 ## Adapter 契约与职责
 
 定义位于 `packages/harness-adapter/src/text-session.ts`：
@@ -35,7 +43,7 @@ interface HarnessSessionImportSource {
 
 `resolveCandidate` 可选是为了兼容旧 discovery-only 插件；未实现它的 Adapter **不可导入**。这不是允许 Host 从 ID 拼接默认原生引用。
 
-- `listCandidates`：只返回有界的 ID、标题、更新时间、cwd 和运行状态。不能夹带 locator、凭据、Transcript 或原生 RPC payload。
+- `listCandidates`：只返回有界的 ID、标题、更新时间、cwd、运行状态和可选的父会话 ID、父会话标题、初始未读提示。不能夹带 locator、凭据、Transcript 或原生 RPC payload。
 - `resolveCandidate`：只读地重新发现/验证选中的 ID，确认可恢复的项目和完整原生引用。会话消失返回 `sessionNotFound`，当前协议不支持返回 `unsupported`；不能信任上次列表的缓存元数据。
 - `candidate.nativeSessionId`、`nativeRef.nativeSessionId` 和所属 Harness 必须相符。
 - `prepareImport` 可选，由 Adapter 使用原生协议取得可用身份，可以返回已打开的 Session。失败返回值保证未创建派生会话；结果不明确时抛异常，Host 保留待确认记录。已经取得新 ID 时必须返回成功身份，即使后续配置初始化失败、无法返回 Session。
@@ -103,9 +111,13 @@ interface HarnessSessionImportSource {
 ## Claude Code 原生规则
 
 - 默认扫描 `~/.claude/projects/<encoded-cwd>/*.jsonl`；`CLAUDE_CONFIG_DIR` 可替换 `.claude` 根目录。只展开一层项目目录，不进入 Session 子目录或 Subagent Transcript，也不跟随枚举到的符号链接。
+- macOS 默认配置下，Adapter 还从 `~/Library/Application Support/Claude/claude-code-sessions` 读取同一配置中的 Desktop 元数据。通过 `sessionId` 关联 `cliSessionId`，优先使用 Desktop 标题和工作目录。依据 `spawnedFrom.sideSession` 和 `forkedFromSessionId` 恢复父子关系，跳过临时 BTW、已归档和已被替换的记录，沿父链查找可见祖先。只有明确的 fork 可以带有来源会话的历史前缀。无法识别关系时保留单条 CLI 导入能力。
+- Desktop 的 `lastTurnEdgeAt` 为有效的过去时间，且没有 `lastFocusedAt` 或最后查看早于该轮结束时，导入候选携带 `importedUnread`。该提示只用来初始化当前客户端的未读状态。查看后的确认保存在客户端，不回写 Claude。历史摘要的 `blocked` 不足以判断当前正在等待审批或回复。
+- Host 将 `importedParentNativeSessionId` 存为侧栏组织信息，读取会话树时在同一 Harness 内关联唯一的父会话。该关联不赋予委派权限，也不限制直接输入。
+- 打开主会话时，Host 根据历史委派记录建立子智能体映射。若 Adapter 同时提供 `nestedSubagents`，Host 只关联从这些直接子智能体可达、父级明确的后代。已导入的主会话重新读取历史时也会补齐关联，无需重新导入。子智能体面板按需只读加载记录，不启动子智能体，也不把它们列成独立导入候选。
 - CLI 创建的会话与 Agent SDK 创建的会话使用同一原生 JSONL 结构，因此都会成为候选；`entrypoint` 仅影响 Claude CLI 自己的 picker 展示，不改变 codexhost 的导入或 resume 身份。
 - Session ID 必须是与文件名一致的 UUID；主会话至少包含一条非 sidechain 的用户或 Assistant 记录，并提供绝对 cwd。项目路径解析为真实且仍存在的目录，失效或身份不一致的文件跳过。
-- 标题依次使用最新的 `custom-title`、AI/summary 标题和首条用户文本，忽略 Tool Result、`<local-command-…>` / `<command-…>` 等内部记录，折叠为空白分隔的单行并截取至 120 个字符；更新时间使用文件修改时间。
+- 无 Desktop 标题时依次使用最新的 `custom-title`、AI/summary 标题和首条用户文本，忽略 Tool Result、`<local-command-…>` / `<command-…>` 等内部记录，折叠为空白分隔的单行并截取至 120 个字符；更新时间使用文件修改时间。
 - 原生引用只保存 Harness 和 Session ID，不增加 locator；Claude Adapter 已用该 ID 和 cwd 执行 `resume`，而 locator 在现有实现中专属于尚未启动的 codexhost Pending Session。
 - Claude Code 没有可靠的跨进程运行标记，因此候选为 `running: null`。导入前应在 CLI 或其他客户端关闭该会话，避免同时追加同一 Transcript。
 - 扫描只读、流式解析，不启动 Claude、不发送 Turn、不改写 JSONL。读取前后检查设备、inode、大小、mtime 和 ctime；活动写入的文件暂时跳过，导入提交前重新读取所选会话。

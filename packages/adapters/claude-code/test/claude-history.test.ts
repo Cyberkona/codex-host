@@ -21,6 +21,31 @@ function message(type: "user" | "assistant", uuid: string, content: unknown, sto
 }
 
 describe("Claude history mapping", () => {
+  it("links Agent calls in nested SDK history only to that agent's native children", () => {
+    const records = [
+      message("user", "prompt", "inspect"),
+      message("assistant", "delegate", [
+        { type: "tool_use", name: "Agent", id: "nested", input: { prompt: "inspect cache" } },
+      ]),
+      message("user", "result", [
+        { type: "tool_result", tool_use_id: "nested", content: "spawned" },
+      ]),
+    ].map((record) => ({ ...record, parent_tool_use_id: "outer" }));
+    const files = [{ id: "grandchild", parentId: "agent", callId: "nested", finished: true }];
+    const snapshot = (id: string) =>
+      mapClaudeSubagentSnapshot(records, sessionId, id, [], files).turns[0]?.items;
+    expect(snapshot("agent")).toMatchObject([
+      {
+        item: {
+          type: "subagentDelegation",
+          prompt: "inspect cache",
+          subagents: [{ nativeSubagentId: "grandchild" }],
+        },
+      },
+    ]);
+    expect(snapshot("other")).toMatchObject([{ item: { type: "toolExecution" } }]);
+  });
+
   it.each([{ error: "unknown" }, { isApiErrorMessage: true }])(
     "restores a native Assistant failure marked by %j",
     (failure) => {

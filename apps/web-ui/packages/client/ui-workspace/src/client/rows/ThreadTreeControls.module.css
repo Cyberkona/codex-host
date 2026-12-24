@@ -14,7 +14,7 @@
   gap: var(--dsh-thread-row-gap);
   margin-top: var(--dsh-thread-row-gap);
   --dsh-thread-parent-icon-size: 22px;
-  /* Expanded session rows replace the leading icon/avatar with the centered fold chevron. */
+  /* The fold button stays aligned with the branch, beside the Harness icon. */
   --dsh-thread-parent-glyph-size: 10px;
   --dsh-thread-guide-parent-gap: 11px;
   --dsh-thread-guide-start: calc(
@@ -132,12 +132,17 @@
   outline-offset: -2px;
 }
 
+.summary[data-thread-summary] {
+  /* Live parents include a fold button. The static style preview only has an icon. */
+  --summary-indent: calc(28px + var(--dsh-thread-icon-size, 22px));
+}
+
 .summary {
   appearance: none;
   display: block;
-  width: calc(100% - 28px);
+  width: calc(100% - var(--summary-indent, 28px));
   min-width: 0;
-  margin-inline-start: 28px;
+  margin-inline-start: var(--summary-indent, 28px);
   margin-top: -2px;
   margin-block-end: 3px;
   padding: 0 0 2px;

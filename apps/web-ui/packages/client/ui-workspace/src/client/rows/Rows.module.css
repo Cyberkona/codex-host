@@ -513,31 +513,48 @@
   flex: none;
 }
 
+/* Keep the disclosure on the existing tree guide axis. Its sibling retains the
+   Harness or role identity, status ring and badges even while the row is folded. */
+.sessionIdentity {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
 .identityButton {
+  position: relative;
+  flex: none;
+  width: var(--dsh-thread-icon-size, 22px);
+  height: var(--dsh-thread-icon-size, 22px);
   appearance: none;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--dsw-radius-xs);
   background: transparent;
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
 
 .identityButton::after {
   content: "";
   position: absolute;
-  inset: -6px -4px -6px -8px;
+  inset: -4px 0 -4px -8px;
 }
 
 @media (hover: none), (pointer: coarse) {
-  .sessionRow:not(:has(> [data-thread-summary])) .identityButton::after {
-    inset: -12px -6px -12px -8px;
+  .identityButton::after {
+    inset: -11px -14px -11px -8px;
+  }
+
+  .sessionRow:has(> [data-thread-summary]) .identityButton::after {
+    inset-block: -2px -20px;
   }
 }
 
 .foldChevron {
   position: absolute;
   inset: 0;
-  display: none;
+  display: flex;
   align-items: center;
   justify-content: center;
 }
@@ -549,32 +566,17 @@
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: translateX(-1px) rotate(-45deg);
-  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .identityButton[aria-expanded="true"] .foldChevron::before {
   transform: translateY(-1px) rotate(45deg);
 }
 
-.identityButton[aria-expanded="true"] > :not(.foldChevron) {
-  visibility: hidden;
-}
-
-.identityButton[aria-expanded="true"] .foldChevron {
-  display: flex;
-  color: var(--dsw-alias-label-secondary, currentColor);
-}
-
 @media (hover: hover) and (pointer: fine) {
-  .sessionRow[data-hovered="true"] .identityButton:hover > :not(.foldChevron),
-  .identityButton:focus-visible > :not(.foldChevron) {
-    visibility: hidden;
-  }
-
-  .sessionRow[data-hovered="true"] .identityButton:hover .foldChevron,
-  .identityButton:focus-visible .foldChevron {
-    display: flex;
-    color: var(--dsw-alias-text-secondary, currentColor);
+  .identityButton:hover {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
   }
 }
 
@@ -969,16 +971,14 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* Hide trailing timestamps, status dots, and host badges whenever hover/focus/menu
-     actions take the trailing edge, so timestamps stay crisp at rest and yield completely
-     to the action strip without colliding. */
+  /* Keep live states and unread dots next to the actions while the pointer is over a row. */
   .sessionRow:not(.disabledMember):is(
       [data-hovered="true"],
       :focus-visible,
       :has(:focus-visible),
       .menuOpen
     )
-    :is(.time, .hostBadge) {
+    :is(.time:not([data-session-status]), .hostBadge) {
     opacity: 0;
     pointer-events: none;
   }
@@ -1014,6 +1014,24 @@
       visibility 0s linear 0s;
   }
 
+  .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .trailing:has([data-session-status]) {
+    display: flex;
+    gap: 4px;
+  }
+
+  .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .trailing:has([data-session-status])
+    .rowActions {
+    position: relative;
+    top: auto;
+    transform: none;
+  }
+
+  .sessionRow .trailing:has([data-session-status]) .rowActions::before {
+    display: none;
+  }
+
   .projectRow > .rowActions {
     inset-inline-end: 8px;
   }
@@ -1038,7 +1056,7 @@
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: 24px 22px;
   column-gap: 6px;
   padding-block: 2px;
@@ -1053,7 +1071,7 @@
   position: static;
 }
 
-:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .slot {
+:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .sessionIdentity {
   grid-column: 1;
   grid-row: 1;
   align-self: center;

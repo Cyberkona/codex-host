@@ -7,7 +7,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { UiSession } from "../src/client/index.ts";
 
 function summary(
@@ -448,4 +448,44 @@ it("notifies uncovered main-view entries on session switches and after covering 
   expect(lateVisible).toEqual([idA]);
   disposeLate();
   disposeCoverage();
+});
+
+it("restores imported unread dots until the child is viewed or explicitly acknowledged", () => {
+  const id = SessionId("imported-child");
+  const child = { ...summary(id), projectionValues: { importedUnread: true } };
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  try {
+    const start = () => {
+      const list = createSnapshotStore(listState([child]));
+      const ctx = new Context();
+      ctx.provide("remote", { $on: () => () => {} } as Context["remote"]);
+      const ui = new UiSession(ctx, {
+        list,
+        binding: () => undefined,
+        retainInfo: () =>
+          createSnapshotStore<SessionRetainInfo>({ referenceCount: 0, retainedBy: {} }),
+      } as unknown as ISessions);
+      return { ui, list, unread: () => ui.sessionStatus.getSnapshot().get(id)?.completionUnread };
+    };
+    const first = start();
+    expect(first.unread()).toBe(true);
+    first.ui.markAutomaticCompletionsRead([id]);
+    expect(first.unread()).toBe(true);
+    const second = start();
+    expect(second.unread()).toBe(true);
+    second.list.set(listState([child], id));
+    expect(second.unread()).toBe(false);
+    expect(start().unread()).toBe(false);
+    storage.clear();
+    first.ui.markCompletionsRead([id]);
+    first.list.set(listState([child]));
+    expect(first.unread()).toBe(false);
+    expect(start().unread()).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

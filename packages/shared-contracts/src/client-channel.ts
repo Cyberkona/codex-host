@@ -410,6 +410,8 @@ export const clientThreadTreeReadParamsSchema = z.strictObject({
 export const clientThreadTreeSchema = z
   .object({
     parents: z.record(z.string().min(1), z.string().min(1)),
+    /** Initial hints from imported conversations. Local acknowledgements take precedence. */
+    importedUnread: z.array(z.string().min(1)).optional(),
     handoffs: z.record(z.string().min(1), threadTreeHandoffSchema).optional(),
   })
   .strict();

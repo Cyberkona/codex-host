@@ -519,6 +519,13 @@ export interface HostTurnSnapshot {
 
 export interface HostThreadSnapshot {
   turns: HostTurnSnapshot[];
+  /** Native links below children in the root transcript, for read-only nested history. */
+  nestedSubagents?: {
+    parentNativeSubagentId: string;
+    nativeSubagentId: string;
+    description: string;
+    role?: string;
+  }[];
   /** Current Native Session configuration observed with this history read. */
   state?: HarnessSessionState;
   /** True when this Harness's plan outlives a single Turn and should replay on read. */

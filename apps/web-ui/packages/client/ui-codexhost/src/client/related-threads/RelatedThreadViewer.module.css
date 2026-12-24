@@ -478,6 +478,10 @@ button.deleteSideChat:hover:not(:disabled) {
   transition: background-color 120ms ease;
 }
 
+.listRow.nestedRow {
+  padding-inline-start: 28px;
+}
+
 .listRowWithPreview {
   align-items: flex-start;
 }

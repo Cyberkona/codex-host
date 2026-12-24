@@ -1350,6 +1350,8 @@ export function createExternalThreadRecordInput(input: {
   attachedToThreadId?: CreateProvisionalThreadInput["attachedToThreadId"];
   inheritedTurnCount?: CreateProvisionalThreadInput["inheritedTurnCount"];
   importSourceRef?: CreateProvisionalThreadInput["importSourceRef"];
+  importedParentNativeSessionId?: CreateProvisionalThreadInput["importedParentNativeSessionId"];
+  importedUnread?: CreateProvisionalThreadInput["importedUnread"];
   subagent?: CreateProvisionalThreadInput["subagent"];
   roleSnapshot?: CreateProvisionalThreadInput["roleSnapshot"];
   scheduleRef?: CreateProvisionalThreadInput["scheduleRef"];
@@ -1373,6 +1375,10 @@ export function createExternalThreadRecordInput(input: {
       ? { inheritedTurnCount: input.inheritedTurnCount }
       : {}),
     ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
+    ...(input.importedParentNativeSessionId
+      ? { importedParentNativeSessionId: input.importedParentNativeSessionId }
+      : {}),
+    ...(input.importedUnread === undefined ? {} : { importedUnread: input.importedUnread }),
     ...(input.subagent ? { subagent: input.subagent } : {}),
     ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
     ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),

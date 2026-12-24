@@ -18,6 +18,7 @@ import { RELATED_THREADS_LOCALE_NS, relatedEffortLabel } from "./related-threads
 import { isEligibleLocalParent, type RelatedThreadsStore } from "./related-threads-store.ts";
 import {
   formatElapsedDuration,
+  groupSubagentRows,
   formatRelatedRelativeTime,
   isActiveRelatedStatus,
 } from "./subagent-group-model.ts";
@@ -131,14 +132,18 @@ function SubagentListView({
     store.ensureLoaded(sessionId, "subagent");
   }, [sessionId, store]);
 
-  const { activeItems, doneItems } = useMemo(() => {
+  const { activeItems, doneItems, titles } = useMemo(() => {
     const active: RelatedThreadSummary[] = [];
     const done: RelatedThreadSummary[] = [];
     for (const item of subagents.items) {
       if (isActiveRelatedStatus(item.status)) active.push(item);
       else done.push(item);
     }
-    return { activeItems: active, doneItems: done };
+    return {
+      activeItems: groupSubagentRows(active),
+      doneItems: groupSubagentRows(done),
+      titles: new Map(subagents.items.map((item) => [item.childId, item.title])),
+    };
   }, [subagents.items]);
 
   const hasActive = activeItems.length > 0;
@@ -159,6 +164,12 @@ function SubagentListView({
   };
 
   const renderRow = (item: RelatedThreadSummary, isActive: boolean): ReactNode => {
+    const parent = item.parentSubagentId && titles.get(item.parentSubagentId);
+    const lineage = parent
+      ? t("list.delegatedBy", { title: parent })
+      : item.parentSubagentId
+        ? t("list.nested")
+        : null;
     const trailingTime = isActive
       ? item.createdAt !== undefined
         ? formatElapsedDuration(item.createdAt, nowMs)
@@ -169,8 +180,9 @@ function SubagentListView({
       <button
         key={`subagent:${item.childId}`}
         type="button"
-        className={clsx(css.listRow)}
+        className={clsx(css.listRow, lineage && css.nestedRow)}
         data-related-list-item={item.childId}
+        data-parent-subagent={item.parentSubagentId}
         data-related-kind="subagent"
         onClick={() => selectItem(item)}
       >
@@ -181,6 +193,11 @@ function SubagentListView({
           <span className={css.rowTitle} title={item.title}>
             {item.title}
           </span>
+          {lineage && (
+            <span className={css.rowPreview} title={lineage}>
+              {lineage}
+            </span>
+          )}
         </span>
         <span className={css.rowTrailing}>
           {item.status === "failed" ? (
