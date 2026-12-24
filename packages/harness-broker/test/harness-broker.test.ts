@@ -619,9 +619,14 @@ describe("macOS Aqua Harness broker", () => {
         })),
       ];
       const listCandidates = vi.fn(async () => ({ ok: true as const, value: candidates }));
+      const source = {
+        candidate,
+        nativeRef,
+        ...(harnessId === "claude-code" ? { parentNativeSessionId: "parent" } : {}),
+      };
       const resolveCandidate = vi.fn(async () => ({
         ok: true as const,
-        value: { candidate, nativeRef },
+        value: source,
       }));
       const native = Object.assign(nativeBase, {
         sessionImport: { listCandidates, resolveCandidate },
@@ -649,7 +654,7 @@ describe("macOS Aqua Harness broker", () => {
       }
       await expect(imports.resolveCandidate(nativeRef.nativeSessionId)).resolves.toEqual({
         ok: true,
-        value: { candidate, nativeRef },
+        value: source,
       });
       expect(listCandidates).toHaveBeenCalledOnce();
       expect(resolveCandidate).toHaveBeenCalledWith(nativeRef.nativeSessionId);

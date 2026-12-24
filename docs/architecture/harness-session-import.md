@@ -28,6 +28,7 @@ interface HarnessSessionImportCapability {
 }
 
 interface HarnessSessionImportSource {
+  parentNativeSessionId?: string | undefined;
   candidate: HarnessSessionImportCandidate;
   nativeRef: NativeSessionRef;
 }
@@ -37,6 +38,7 @@ interface HarnessSessionImportSource {
 
 - `listCandidates`：只返回有界的 ID、标题、更新时间、cwd 和运行状态。不能夹带 locator、凭据、Transcript 或原生 RPC payload。
 - `resolveCandidate`：只读地重新发现/验证选中的 ID，确认可恢复的项目和完整原生引用。会话消失返回 `sessionNotFound`，当前协议不支持返回 `unsupported`；不能信任上次列表的缓存元数据。
+- `parentNativeSessionId` 可选，仅在解析时由 Adapter 提供，表示同一 Harness 下可独立恢复的父会话。Broker 会透传该字段。候选列表和客户端导入参数保持不变，客户端不能指定父会话。
 - `candidate.nativeSessionId`、`nativeRef.nativeSessionId` 和所属 Harness 必须相符。
 - `prepareImport` 可选，由 Adapter 使用原生协议取得可用身份，可以返回已打开的 Session。失败返回值保证未创建派生会话；结果不明确时抛异常，Host 保留待确认记录。已经取得新 ID 时必须返回成功身份，即使后续配置初始化失败、无法返回 Session。
 - `running: true` 表示已知忙碌，未提供 `prepareImport` 时 Host 拒绝；提供者自行处理原生占用语义。`false` 表示可可靠确认空闲；`null` 表示无法可靠确认。未知不能降为 false。

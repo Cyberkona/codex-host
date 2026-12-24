@@ -786,6 +786,8 @@ export interface HarnessWebUiAction {
 
 /** Fresh native metadata and the complete resumable identity; never sent to Renderer. */
 export interface HarnessSessionImportSource {
+  /** Optional same-Harness link for sidebar grouping of independently resumable Sessions. */
+  parentNativeSessionId?: string | undefined;
   candidate: HarnessSessionImportCandidate;
   nativeRef: NativeSessionRef;
 }

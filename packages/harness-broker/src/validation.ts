@@ -131,6 +131,7 @@ export const brokerSessionImportPageSchema = z
 
 export const brokerSessionImportSourceSchema = z
   .object({
+    parentNativeSessionId: harnessSessionImportIdSchema.optional(),
     candidate: harnessSessionImportCandidateSchema,
     nativeRef: nativeSessionRefSchema,
   })
