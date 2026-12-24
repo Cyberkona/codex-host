@@ -13,10 +13,10 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-async function fixture() {
+async function fixture(configName = "claude") {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "codexhost-claude-import-")));
   roots.push(root);
-  const config = path.join(root, "claude");
+  const config = path.join(root, configName);
   const projects = path.join(config, "projects");
   const projectStore = path.join(projects, "-encoded-project");
   const cwd = path.join(root, "project");
@@ -72,6 +72,88 @@ async function fixture() {
 }
 
 describe("Claude Code native Session import discovery", () => {
+  it("links Desktop side sessions and explicit forks without exposing ancestry to the picker", async () => {
+    const f = await fixture(".claude");
+    const profile = path.join(
+      f.root,
+      "Library/Application Support/Claude/claude-code-sessions/a/b",
+    );
+    await mkdir(profile, { recursive: true });
+    const saveDesktop = (sessionId: string, cliSessionId: string, data: object) =>
+      writeFile(
+        path.join(profile, `${sessionId}.json`),
+        JSON.stringify({ sessionId, cliSessionId, cwd: f.cwd, ...data }),
+      );
+    const prior = "44444444-4444-4444-8444-444444444444";
+    const temporary = "55555555-5555-4555-8555-555555555555";
+    const fork = "66666666-6666-4666-8666-666666666666";
+    const side = "77777777-7777-4777-8777-777777777777";
+    const archived = "88888888-8888-4888-8888-888888888888";
+    const spawnedFrom = { sessionId: "local_root", sideSession: true };
+    await saveDesktop("local_root", f.sessionId, { priorCliSessionIds: [prior] });
+    await saveDesktop("local_side", side, { spawnedFrom, title: "Side" });
+    await saveDesktop("local_old", archived, { isArchived: true });
+    await saveDesktop("local_temporary", temporary, {
+      spawnedFrom: { ...spawnedFrom, btw: true },
+      forkedFromSessionId: "local_root",
+    });
+    await saveDesktop("local_fork", fork, { forkedFromSessionId: "local_temporary" });
+    for (const id of [f.sessionId, prior, archived, side]) await f.save(f.entries(id), id);
+    const own = f.entries(fork).map((row) => ({ ...row, cwd: path.join(f.cwd, "removed") }));
+    await f.save([...f.entries(prior), ...f.entries(temporary), ...own], fork);
+    const index = new ClaudeSessionImportIndex({ HOME: f.root, USERPROFILE: f.root });
+    const listed = await index.list(f.signal());
+    expect(listed.map(({ candidate }) => candidate.nativeSessionId).sort()).toEqual([
+      f.sessionId,
+      fork,
+      side,
+    ]);
+    for (const id of [side, fork]) {
+      const source = await index.resolve(id, f.signal());
+      expect(source).toMatchObject({
+        parentNativeSessionId: f.sessionId,
+        candidate: { nativeSessionId: id, cwd: f.cwd },
+        nativeRef: { nativeSessionId: id },
+      });
+      expect(source?.candidate).not.toHaveProperty("parentNativeSessionId");
+      expect(listed).toContainEqual(source);
+    }
+    // Desktop metadata can change without a transcript write.
+    await saveDesktop("local_side", side, { title: "Detached" });
+    const refreshed = (await index.list(f.signal())).find(
+      (row) => row.candidate.nativeSessionId === side,
+    );
+    expect(refreshed?.candidate.title).toBe("Detached");
+    expect(refreshed).not.toHaveProperty("parentNativeSessionId");
+    await f.save([...f.entries(archived), ...own], fork);
+    expect(await index.resolve(fork, f.signal())).toBeNull();
+    await f.save([...own, ...f.entries(prior)], fork);
+    expect(await index.resolve(fork, f.signal())).toBeNull();
+    expect(await index.resolve(archived, f.signal())).toBeNull();
+  });
+
+  it("keeps a custom CLI store independent of same-ID Desktop metadata", async () => {
+    const f = await fixture();
+    await f.save();
+    const profile = path.join(
+      f.root,
+      "Library/Application Support/Claude/claude-code-sessions/a/b",
+    );
+    await mkdir(profile, { recursive: true });
+    await writeFile(
+      path.join(profile, "local_other.json"),
+      JSON.stringify({ sessionId: "local_other", cliSessionId: f.sessionId, isArchived: true }),
+    );
+    const index = new ClaudeSessionImportIndex({
+      ...f.environment,
+      HOME: f.root,
+      USERPROFILE: f.root,
+    });
+    expect(await index.resolve(f.sessionId, f.signal())).toMatchObject({
+      candidate: { title: "First prompt", nativeSessionId: f.sessionId },
+    });
+  });
+
   it("honors CLAUDE_CONFIG_DIR and the platform home fallback", () => {
     const home = path.resolve("synthetic-home");
     expect(claudeProjectsDirectory({ HOME: home, USERPROFILE: home })).toBe(
