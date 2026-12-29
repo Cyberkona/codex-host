@@ -1078,6 +1078,9 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     openSessionInSplit: (sessionId, side) => {
       splitController.openSessionSideBySide(sessionId, side);
     },
+    closeSplitSession: (sessionId) => {
+      splitController.closeSession(sessionId);
+    },
     splitMaxPanes: splitController.maxPanesSnapshot,
     splitWorkspace: splitController.visibleWorkspaceSnapshot,
     focusSplitSession: (sessionId) => {

@@ -150,6 +150,10 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - **默认非流式门禁**：`options.includeStreaming` 默认为 `false`，仅在消息完成渲染且处于非流式状态（`isStreaming === false`）时触发回调，避免流式输出期间干扰 React 文本节点 diff；消息在流式结束后会自动补发一次。传入 `{ includeStreaming: true }` 时可在流式阶段接收 `isStreaming: true` 回调，并在流式结束后中止原消息 `signal` 后重新投递 `isStreaming: false` 快照。
   - **只读元数据与安全托管挂载**：`callback(message)` 接收只读冻结对象，包含 `sessionId`、`messageId`（`string | null`）、`nodeKey`、`turn`（`number | null`）、`role`（`"user" | "assistant"`）、`kind`（`"user" | "steering" | "assistant-step"`）、`isStreaming`、`cwd`、只读内容容器引用 `element`、消息级 `signal` 与 `mount(options?)`。`message.mount({ position?: "append" | "prepend" })` 在 React 消息槽位之外的独立宿主托盘内创建按扩展 ID 隔离的容器（暴露 `--cx-page-*` 主题变量），严禁直接改写 `element` 内 React 托管的文本节点。跳过折叠推理片段、隐藏过程步骤、空节点与行内编辑态。
   - **故障隔离与生命周期回收**：每次回调（含异步返回值）与清理函数均运行在独立 `try/catch` 中，失败时自动回收本次半成品挂载且不重复重试，不拖垮聊天视图或其他扩展；消息卸载、内容重建、切换会话、退订或扩展禁用/卸载/代次替换时，自动中止 `message.signal`、执行清理函数并移除该扩展挂载的全部 DOM 节点与空托盘。
+- `api.conversation.openSessionInSplit?.(sessionId, side?)`、`closeSplitSession?.(sessionId)` 和 `focusSplitSession?.(sessionId)` 是可选的原生分栏会话控制。它们操作宿主现有的完整会话视图，不复制消息数据或创建第二份会话状态：
+  - `openSessionInSplit` 在当前会话旁打开目标会话，`side` 可选为 `split-left` 或 `split-right`，默认向右打开。已打开的会话会被重新聚焦或重排，不会创建重复分栏。窄视口或旧宿主没有分栏能力时，调用安全地降级为不可用。
+  - `closeSplitSession` 按会话 ID 关闭对应分栏并把相邻分栏提升为焦点。最后一个会话不会被关闭。`focusSplitSession` 只切换已打开分栏的焦点，并同步宿主主会话、侧栏高亮和输入焦点。
+  - 扩展应通过可选链检查这些方法。宿主会延迟释放分栏会话引用直到对应 React 视图卸载，避免快速切换时出现空白或重复渲染。
 - Web 扩展可在自己的站内回复通知点击回调中调用 `api.panels.openMain?.("inbox")`，传入本次激活通过 `api.panels.register` 注册的 `placement: "main"` 面板的本地 ID。宿主沿用主面板导航，不解析 URL 或其他扩展的路由。选中返回 `true`，仅有侧栏贡献、面板已注销、扩展已停用或布局不可用时返回 `false`，旧宿主缺少此方法。建议仅在成功时关闭通知，停用时通过 `api.signal` 清理监听。此调用要求页面和回调仍存活，不提供系统通知投递、后台唤醒或冷启动跳转。
 - 浏览器宿主通过 `codexhost/extensions/snapshot` 获取当前已启用快照，并订阅 `GET /api/ch/v1/events` 的 `extensions-changed` 事件驱动对账（单标签页引用计数复用，且在支持 Web Locks + `BroadcastChannel` 的同源多标签页间共享 1 条事件流，避免耗尽 HTTP/1.1 连接池），仅激活含 `manifest.web` 的条目；同代次仅设置修订变化时原地通知 `storage.onChange` 而不重建 DOM。
 - 传统 DSH Web 插件的独立管理/恢复入口（`WebUiExtensions` / `/extensions`）与之隔离并保持独立可用。

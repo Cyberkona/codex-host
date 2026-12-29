@@ -137,6 +137,12 @@ export interface WebExtensionConversationApi {
     callback: WebExtensionMessageObserver,
     options?: WebExtensionObserveMessagesOptions,
   ): () => void;
+  /** Open a full native conversation beside the current conversation. */
+  openSessionInSplit?(sessionId: string, side?: "split-left" | "split-right"): void;
+  /** Close the split pane that currently hosts a session. */
+  closeSplitSession?(sessionId: string): void;
+  /** Focus the split pane that currently hosts a session. */
+  focusSplitSession?(sessionId: string): void;
 }
 
 export interface WebExtensionApi {

@@ -98,6 +98,8 @@ export interface IConversation {
    * Optional so minimal test fakes remain compatible.
    */
   openSessionInSplit?(sessionId: SessionId, side?: "split-left" | "split-right"): void;
+  /** Close a session currently hosted by a split pane. */
+  closeSplitSession?(sessionId: SessionId): void;
   /**
    * Observable maximum simultaneous split panes for the active conversation workspace.
    * Optional so minimal test fakes remain compatible.
@@ -242,6 +244,7 @@ export class ConversationController extends Service implements IConversation {
   readonly splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary> | undefined;
   private readonly onOpenSessionInSplit?:
     ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
+  private readonly onCloseSplitSession?: ((sessionId: SessionId) => void) | undefined;
   private readonly onFocusSplitSession?: ((sessionId: SessionId) => void) | undefined;
   private readonly onActivateChatView?: ((sessionId: SessionId) => void) | undefined;
   private readonly messageRevealStore: SnapshotStore<ConversationMessageRevealRequest | null> =
@@ -265,6 +268,7 @@ export class ConversationController extends Service implements IConversation {
       maxConcurrentFileUploads: number;
       now?: () => number;
       openSessionInSplit?: (sessionId: SessionId, side?: "split-left" | "split-right") => void;
+      closeSplitSession?: (sessionId: SessionId) => void;
       splitMaxPanes?: ObservableSnapshot<number>;
       splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
       focusSplitSession?: (sessionId: SessionId) => void;
@@ -277,6 +281,7 @@ export class ConversationController extends Service implements IConversation {
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads;
     this.now = config.now ?? Date.now;
     this.onOpenSessionInSplit = config.openSessionInSplit;
+    this.onCloseSplitSession = config.closeSplitSession;
     this.splitMaxPanes = config.splitMaxPanes;
     this.splitWorkspace = config.splitWorkspace;
     this.onFocusSplitSession = config.focusSplitSession;
@@ -941,6 +946,10 @@ export class ConversationController extends Service implements IConversation {
 
   openSessionInSplit(sessionId: SessionId, side?: "split-left" | "split-right"): void {
     this.onOpenSessionInSplit?.(sessionId, side);
+  }
+
+  closeSplitSession(sessionId: SessionId): void {
+    this.onCloseSplitSession?.(sessionId);
   }
 
   focusSplitSession(sessionId: SessionId): void {

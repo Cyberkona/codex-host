@@ -792,6 +792,23 @@ describe("SplitPaneController lifecycle & re-entrancy", () => {
     expect(controller.isReferenceAlive(ref2)).toBe(false);
     expect(retainedCounts.size).toBe(0);
 
+    // The extension-facing session API closes by session id and follows the same
+    // neighbor-promotion and mainView synchronization path as closePane.
+    controller.openInSplit({
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 2,
+    });
+    const reopened = controller.snapshot.getSnapshot();
+    expect(reopened.panes.map((p) => p.sessionId)).toEqual([S1, S2]);
+    controller.closeSession(S2);
+    expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
+    expect(openMainSession).toHaveBeenLastCalledWith(S1);
+    // Unknown sessions are a no-op and do not disturb the surviving pane.
+    controller.closeSession(S3);
+    expect(controller.snapshot.getSnapshot().panes.map((p) => p.sessionId)).toEqual([S1]);
+
     disposeSub();
     controller.dispose();
   });

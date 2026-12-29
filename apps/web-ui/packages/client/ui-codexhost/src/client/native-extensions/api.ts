@@ -74,6 +74,12 @@ interface UiWorkspaceServiceLike {
   openSession(sessionId: string): void;
 }
 
+interface ConversationServiceLike {
+  openSessionInSplit?(sessionId: string, side?: "split-left" | "split-right"): void;
+  closeSplitSession?(sessionId: string): void;
+  focusSplitSession?(sessionId: string): void;
+}
+
 interface ModelDirectoriesServiceLike {
   readonly harnessCatalog?: {
     getSnapshot(): {
@@ -134,6 +140,17 @@ function getUiWorkspaceService(ctx: ClientContext): UiWorkspaceServiceLike | und
   const candidate = ctx.get("uiWorkspace" as never) as Partial<UiWorkspaceServiceLike> | undefined;
   return typeof candidate?.openSession === "function"
     ? (candidate as UiWorkspaceServiceLike)
+    : undefined;
+}
+
+function getConversationService(ctx: ClientContext): ConversationServiceLike | undefined {
+  const candidate = ctx.get("conversation" as never) as
+    Partial<ConversationServiceLike> | undefined;
+  return candidate !== undefined &&
+    (typeof candidate.openSessionInSplit === "function" ||
+      typeof candidate.closeSplitSession === "function" ||
+      typeof candidate.focusSplitSession === "function")
+    ? (candidate as ConversationServiceLike)
     : undefined;
 }
 
@@ -927,6 +944,30 @@ export function createWebExtensionApi(
       observeMessages(callback, observeOptions) {
         guard();
         return conversationMessages.observeMessages(callback, observeOptions);
+      },
+      openSessionInSplit(sessionId, side) {
+        guard();
+        const conversation = getConversationService(ctx);
+        if (typeof conversation?.openSessionInSplit !== "function") {
+          throw new Error(`Web extension "${id}" split conversation is unavailable`);
+        }
+        conversation.openSessionInSplit(sessionId, side);
+      },
+      closeSplitSession(sessionId) {
+        guard();
+        const conversation = getConversationService(ctx);
+        if (typeof conversation?.closeSplitSession !== "function") {
+          throw new Error(`Web extension "${id}" split conversation is unavailable`);
+        }
+        conversation.closeSplitSession(sessionId);
+      },
+      focusSplitSession(sessionId) {
+        guard();
+        const conversation = getConversationService(ctx);
+        if (typeof conversation?.focusSplitSession !== "function") {
+          throw new Error(`Web extension "${id}" split conversation is unavailable`);
+        }
+        conversation.focusSplitSession(sessionId);
       },
     },
   };

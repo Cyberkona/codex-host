@@ -269,6 +269,14 @@ export class SplitPaneController {
     this.commit(next, { syncMain: true });
   }
 
+  /** Close the pane currently hosting a session, if that session is split. */
+  closeSession(sessionId: SessionId): void {
+    if (this.closed) return;
+    const pane = this.state.panes.find((item) => item.sessionId === sessionId);
+    if (pane === undefined) return;
+    this.closePane(pane.id);
+  }
+
   /** Resize two adjacent panes smoothly during divider drag. */
   resizeAdjacent(
     leftIndex: number,
